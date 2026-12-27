@@ -1,16 +1,21 @@
-# Discord bot
+# TomatoCrocs
 
-A lightweight Discord music bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, and **`yt-dlp`**.
+A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 
-It streams YouTube audio directly as WebM/Opus via `yt-dlp` (`StreamType.WebmOpus`), so it requires no FFmpeg transcoding for standard YouTube audio tracks and supports Discord's end-to-end encrypted voice (DAVE).
+It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), supports real-time persistent volume control, and organizes slash commands by category.
 
 ## Features
 
-- Slash commands: `/ping`, `/play`, `/skip`, `/stop`
-- Supports both **YouTube URLs** and **search queries**
-- Per-server playback queue with automatic track advancement
-- Clean voice disconnect and `yt-dlp` process cleanup when stopping or skipping
-- Credentials stored via `.env` using `dotenv`
+- Modular command structure grouped by category (`audio`, `misc`)
+- Shared command registry used by both the bot and the deploy script
+- Slash commands: `/ping`, `/gif`, `/play`, `/skip`, `/stop`, `/volume`
+- YouTube playback from both **URLs** and **search queries**
+- Per-server song queue with automatic track advancement
+- **1-minute idle timeout**: stays connected in voice for 60 seconds after the queue ends (canceled automatically if another song is played)
+- **Persistent volume (`0–200%`)**: saved per server in `data/settings.json` across restarts
+- Random GIF search powered by **GIPHY**
+- Clean `yt-dlp` process and voice connection cleanup
+- Credentials and API keys stored via `.env` using `dotenv`
 
 ## Prerequisites
 
@@ -25,6 +30,7 @@ It streams YouTube audio directly as WebM/Opus via `yt-dlp` (`StreamType.WebmOpu
     yt-dlp -U
     ```
 - **Deno** (optional/recommended) — used automatically by `yt-dlp` to solve YouTube JS challenges
+- A free **GIPHY API key** from [developers.giphy.com](https://developers.giphy.com/) (for `/gif`)
 
 ## Setup
 
@@ -33,6 +39,8 @@ It streams YouTube audio directly as WebM/Opus via `yt-dlp` (`StreamType.WebmOpu
 ```bash
 npm install
 ```
+
+*(Key runtime packages: `discord.js`, `@discordjs/voice`, `@snazzah/davey`, `dotenv`, `opusscript`, `ffmpeg-static`.)*
 
 ### 2. Create a Discord bot application
 
@@ -54,9 +62,13 @@ Create a `.env` file in the project root:
 DISCORD_TOKEN=your_bot_token_here
 CLIENT_ID=your_application_id_here
 GUILD_ID=your_test_server_id_here
+GIPHY_API_KEY=your_giphy_api_key_here
 ```
 
-> `GUILD_ID` is only needed if you register commands to a single server in `src/deploy-commands.ts` for instant updates during development. Make sure `.env` is listed in `.gitignore`.
+- `GUILD_ID` is optional: if set, `npm run deploy-commands` registers commands to that server for instant updates; if omitted, it registers them globally.
+- `GIPHY_API_KEY` is required for `/gif`.
+
+> Make sure `.env` and `data/` are listed in `.gitignore`.
 
 ### 4. Register slash commands
 
@@ -85,24 +97,46 @@ npm start
 
 ## Commands
 
-| Command | Description |
-| --- | --- |
-| `/ping` | Replies with `Pong!` |
-| `/play <query>` | Plays a YouTube URL or search query in your voice channel (or adds it to the queue) |
-| `/skip` | Skips the current track and plays the next queued song (or leaves if empty) |
-| `/stop` | Stops playback, clears the queue, and disconnects from voice |
+| Command | Category | Description |
+| --- | --- | --- |
+| `/ping` | Misc | Replies with `Pong!` |
+| `/gif <query>` | Misc | Sends a random GIF from GIPHY matching your search term |
+| `/play <query>` | Audio | Plays a YouTube URL or search query in your voice channel (or adds it to the queue) |
+| `/skip` | Audio | Skips the current song (starts the 1-minute idle timer if no songs remain) |
+| `/stop` | Audio | Stops playback, clears the queue, and disconnects from voice immediately |
+| `/volume [level]` | Audio | Shows or sets playback volume (`0–200%`), saved per server across restarts |
 
-> `/skip` and `/stop` require you to be in the same voice channel as the bot.
+> `/skip`, `/stop`, and `/volume` (while audio is playing) require you to be in the same voice channel as the bot.
+
+## Adding New Commands
+
+1. Add the command to an existing category file (e.g., `src/commands/audio.ts` or `src/commands/misc.ts`) and include it in that file's exported `Command[]` array.
+   - For a new category, create `src/commands/<category>.ts` exporting `<category>Commands: Command[]` and spread it into `src/commands/index.ts`.
+2. Run `npm run deploy-commands`.
+
+> **ESM note:** Because `package.json` uses `"type": "module"`, always use `.js` extensions on relative TypeScript imports (e.g., `import { miscCommands } from './misc.js'`).
 
 ## Project Structure
 
 ```text
+TomatoCrocs/
+├── data/
+│   └── settings.json        # Auto-created at runtime for saved server volumes (gitignored)
 ├── src/
-│   ├── deploy-commands.ts   # Registers slash commands with Discord
-│   └── index.ts             # Bot entry point, voice queue, and command handlers
-├── .env                     # Bot credentials (never commit)
+│   ├── commands/
+│   │   ├── index.ts         # Combines and exports all command categories
+│   │   ├── audio.ts         # /play, /skip, /stop, /volume
+│   │   └── misc.ts          # /ping, /gif (GIPHY)
+│   ├── music/
+│   │   ├── player.ts        # Voice connection, queue, yt-dlp streaming, 1-min idle timeout, volume
+│   │   └── settings.ts      # Persists per-server settings (volume) to data/settings.json
+│   ├── types.ts             # Shared Command interface
+│   ├── deploy-commands.ts   # Registers slash commands from commands/index.ts
+│   └── index.ts             # Bot entry point and interaction router
+├── .env                     # Bot credentials & API keys (gitignored)
 ├── .gitignore
 ├── package.json
+├── README.md
 └── tsconfig.json
 ```
 
@@ -111,3 +145,9 @@ npm start
 - **`Error: Used disallowed intents`:** Make sure **Message Content Intent** is toggled ON under **Bot → Privileged Gateway Intents** in the Developer Portal and saved (or remove `MessageContent` from `intents` in `src/index.ts` if you only use slash commands).
 - **Commands not showing up:** Confirm you ran `npm run deploy-commands`, invited the bot with the `applications.commands` scope, and reloaded Discord.
 - **YouTube track fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
+- **Volume change fails or produces no sound:** Confirm `opusscript` and `ffmpeg-static` are installed (`npm install opusscript ffmpeg-static`).
+- **`/gif` says key missing or fails:** Confirm `GIPHY_API_KEY` is set in `.env` and that you haven't hit GIPHY's free beta rate limit (100 req/hr).
+
+## Attribution
+
+GIF results are provided by [GIPHY](https://giphy.com/). If you publish this bot publicly, include GIPHY attribution as required by their API terms.
