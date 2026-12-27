@@ -8,16 +8,18 @@ import {
   entersState,
   joinVoiceChannel,
   type AudioPlayer,
+  type AudioResource,
   type VoiceConnection,
 } from '@discordjs/voice';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { getGuildVolume, setGuildVolume } from './settings.js';
+
+const IDLE_TIMEOUT_MS = 60_000; // 1 minute
 
 export interface Track {
   title: string;
   url: string;
 }
-
-const IDLE_TIMEOUT_MS = 60_000;
 
 interface GuildMusicState {
   connection: VoiceConnection;
@@ -25,24 +27,25 @@ interface GuildMusicState {
   queue: Track[];
   textChannel: SendableChannels | null;
   currentProcess: ChildProcess | null;
+  currentResource: AudioResource | null;
   idleTimeout: ReturnType<typeof setTimeout> | null;
   playing: boolean;
 }
 
 const musicStates = new Map<string, GuildMusicState>();
 
-function killCurrentProcess(state: GuildMusicState) {
-  if (state.currentProcess && state.currentProcess.exitCode === null) {
-    state.currentProcess.kill();
-  }
-  state.currentProcess = null;
-}
-
 function clearIdleTimeout(state: GuildMusicState) {
   if (state.idleTimeout) {
     clearTimeout(state.idleTimeout);
     state.idleTimeout = null;
   }
+}
+
+function killCurrentProcess(state: GuildMusicState) {
+  if (state.currentProcess && state.currentProcess.exitCode === null) {
+    state.currentProcess.kill();
+  }
+  state.currentProcess = null;
 }
 
 function destroyMusicState(guildId: string) {
@@ -52,6 +55,7 @@ function destroyMusicState(guildId: string) {
   musicStates.delete(guildId);
   clearIdleTimeout(state);
   state.queue.length = 0;
+  state.currentResource = null;
   killCurrentProcess(state);
   state.audioPlayer.stop(true);
   if (state.connection.state.status !== VoiceConnectionStatus.Destroyed) {
@@ -113,6 +117,7 @@ async function playNext(guildId: string) {
   const track = state.queue.shift();
   if (!track) {
     state.playing = false;
+    state.currentResource = null;
     state.idleTimeout = setTimeout(() => {
       if (musicStates.get(guildId) === state && !state.playing) {
         destroyMusicState(guildId);
@@ -163,8 +168,11 @@ async function playNext(guildId: string) {
 
   const resource = createAudioResource(ytdlp.stdout, {
     inputType: StreamType.WebmOpus,
+    inlineVolume: true,
   });
 
+  resource.volume?.setVolume(getGuildVolume(guildId) / 100);
+  state.currentResource = resource;
   state.audioPlayer.play(resource);
   state.textChannel?.send(`Now playing: **${track.title}**`).catch(console.error);
 }
@@ -198,6 +206,7 @@ export async function enqueueTrack(
       queue: [],
       textChannel,
       currentProcess: null,
+      currentResource: null,
       idleTimeout: null,
       playing: false,
     };
@@ -251,6 +260,13 @@ export function skipTrack(guildId: string): { hasNext: boolean } | null {
   const hasNext = state.queue.length > 0;
   state.audioPlayer.stop();
   return { hasNext };
+}
+
+export function setVolume(guildId: string, volume: number): number {
+  const saved = setGuildVolume(guildId, volume);
+  const state = musicStates.get(guildId);
+  state?.currentResource?.volume?.setVolume(saved / 100);
+  return saved;
 }
 
 export function stopPlayback(guildId: string): void {

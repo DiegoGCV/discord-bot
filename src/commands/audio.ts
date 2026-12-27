@@ -7,9 +7,11 @@ import {
 import {
   enqueueTrack,
   getMusicState,
+  setVolume,
   skipTrack,
   stopPlayback,
 } from '../music/player.js';
+import { getGuildVolume } from '../music/settings.js';
 import type { Command } from '../types.js';
 
 async function getVerifiedGuildId(
@@ -127,4 +129,46 @@ const stop: Command = {
   },
 };
 
-export const audioCommands: Command[] = [play, skip, stop];
+const volume: Command = {
+  data: new SlashCommandBuilder()
+    .setName('volume')
+    .setDescription('Shows or sets the playback volume (saved across restarts)')
+    .addIntegerOption((option) =>
+      option
+        .setName('level')
+        .setDescription('Volume percentage (0–200)')
+        .setMinValue(0)
+        .setMaxValue(200)
+        .setRequired(false),
+    ),
+
+  async execute(interaction) {
+    if (!interaction.guild) return;
+
+    const guildId = interaction.guild.id;
+    const level = interaction.options.getInteger('level');
+
+    if (level === null) {
+      await interaction.reply(`Current volume: **${getGuildVolume(guildId)}%**`);
+      return;
+    }
+
+    const state = getMusicState(guildId);
+    if (state?.playing) {
+      const member = interaction.member;
+      const voiceChannel = member instanceof GuildMember ? member.voice.channel : null;
+      if (!voiceChannel || voiceChannel.id !== state.connection.joinConfig.channelId) {
+        await interaction.reply({
+          content: 'You need to be in the same voice channel as the bot to change the volume!',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    }
+
+    const saved = setVolume(guildId, level);
+    await interaction.reply(`Volume set to **${saved}%** (saved).`);
+  },
+};
+
+export const audioCommands: Command[] = [play, skip, stop, volume];
