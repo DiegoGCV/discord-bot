@@ -1,4 +1,8 @@
-import type { SendableChannels, VoiceBasedChannel } from 'discord.js';
+import type {
+  MessageCreateOptions,
+  SendableChannels,
+  VoiceBasedChannel,
+} from 'discord.js';
 import {
   AudioPlayerStatus,
   StreamType,
@@ -25,6 +29,7 @@ interface GuildMusicState {
   connection: VoiceConnection;
   audioPlayer: AudioPlayer;
   queue: Track[];
+  currentTrack: Track | null;
   textChannel: SendableChannels | null;
   currentProcess: ChildProcess | null;
   currentResource: AudioResource | null;
@@ -33,6 +38,13 @@ interface GuildMusicState {
 }
 
 const musicStates = new Map<string, GuildMusicState>();
+let trackStartMenuBuilder: ((guildId: string) => MessageCreateOptions) | null = null;
+
+export function setTrackStartMenuBuilder(
+  builder: (guildId: string) => MessageCreateOptions,
+): void {
+  trackStartMenuBuilder = builder;
+}
 
 function clearIdleTimeout(state: GuildMusicState) {
   if (state.idleTimeout) {
@@ -55,6 +67,7 @@ function destroyMusicState(guildId: string) {
   musicStates.delete(guildId);
   clearIdleTimeout(state);
   state.queue.length = 0;
+  state.currentTrack = null;
   state.currentResource = null;
   killCurrentProcess(state);
   state.audioPlayer.stop(true);
@@ -117,6 +130,7 @@ async function playNext(guildId: string) {
   const track = state.queue.shift();
   if (!track) {
     state.playing = false;
+    state.currentTrack = null;
     state.currentResource = null;
     state.idleTimeout = setTimeout(() => {
       if (musicStates.get(guildId) === state && !state.playing) {
@@ -127,6 +141,7 @@ async function playNext(guildId: string) {
   }
 
   state.playing = true;
+  state.currentTrack = track;
 
   try {
     await entersState(state.connection, VoiceConnectionStatus.Ready, 15_000);
@@ -174,11 +189,28 @@ async function playNext(guildId: string) {
   resource.volume?.setVolume(getGuildVolume(guildId) / 100);
   state.currentResource = resource;
   state.audioPlayer.play(resource);
-  state.textChannel?.send(`Now playing: **${track.title}**`).catch(console.error);
+
+  const menu = trackStartMenuBuilder?.(guildId);
+  if (menu) {
+    state.textChannel?.send(menu).catch(console.error);
+  } else {
+    state.textChannel?.send(`Now playing: **${track.title}**`).catch(console.error);
+  }
 }
 
 export function getMusicState(guildId: string): GuildMusicState | undefined {
   return musicStates.get(guildId);
+}
+
+export function getQueueSnapshot(guildId: string) {
+  const state = musicStates.get(guildId);
+  return {
+    connected: Boolean(state),
+    playing: Boolean(state?.playing),
+    currentTrack: state?.currentTrack ?? null,
+    queue: state ? [...state.queue] : [],
+    volume: getGuildVolume(guildId),
+  };
 }
 
 export async function enqueueTrack(
@@ -204,6 +236,7 @@ export async function enqueueTrack(
       connection,
       audioPlayer,
       queue: [],
+      currentTrack: null,
       textChannel,
       currentProcess: null,
       currentResource: null,

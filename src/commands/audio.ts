@@ -13,6 +13,7 @@ import {
 } from '../music/player.js';
 import { getGuildVolume } from '../music/settings.js';
 import type { Command } from '../types.js';
+import { buildPlayerMenu } from '../music/menu.js';
 
 async function getVerifiedGuildId(
   interaction: ChatInputCommandInteraction,
@@ -171,4 +172,15 @@ const volume: Command = {
   },
 };
 
-export const audioCommands: Command[] = [play, skip, stop, volume];
+const menu: Command = {
+  data: new SlashCommandBuilder()
+    .setName('menu')
+    .setDescription('Shows the interactive music player menu'),
+
+  async execute(interaction) {
+    if (!interaction.guild) return;
+    await interaction.reply(buildPlayerMenu(interaction.guild.id));
+  },
+};
+
+export const audioCommands: Command[] = [play, skip, stop, volume, menu];

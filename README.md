@@ -1,14 +1,21 @@
-# TomatoCrocs
+# Discord Bot
 
 A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 
-It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), supports real-time persistent volume control, and organizes slash commands by category.
+It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes an interactive button-based music player menu with a spinning custom icon, supports real-time persistent volume control, and organizes slash commands by category.
 
 ## Features
 
 - Modular command structure grouped by category (`audio`, `misc`)
 - Shared command registry used by both the bot and the deploy script
-- Slash commands: `/ping`, `/gif`, `/play`, `/skip`, `/stop`, `/volume`
+- Slash commands: `/ping`, `/gif`, `/play`, `/skip`, `/stop`, `/volume`, `/menu`
+- **Interactive music player menu** (sent automatically whenever a song starts or advances, and available anytime via `/menu`):
+  - **Play** — opens a modal to search or paste a YouTube URL
+  - **Skip** — skips the current track
+  - **Stop** — stops playback, clears the queue, and disconnects
+  - **Volume** — opens a modal pre-filled with the saved volume (`0–200%`)
+  - **Queue** — displays the current track and upcoming playlist ephemerally
+- **Custom spinning title icon** generated from `assets/icon.png` and uploaded as an animated Application Emoji
 - YouTube playback from both **URLs** and **search queries**
 - Per-server song queue with automatic track advancement
 - **1-minute idle timeout**: stays connected in voice for 60 seconds after the queue ends (canceled automatically if another song is played)
@@ -70,7 +77,17 @@ GIPHY_API_KEY=your_giphy_api_key_here
 
 > Make sure `.env` and `data/` are listed in `.gitignore`.
 
-### 4. Register slash commands
+### 4. Custom spinning menu icon (optional)
+
+If you want a custom spinning icon next to the **"Music Player"** title:
+
+1. Place a **`128×128` PNG** image at **`assets/icon.png`** (a transparent background looks best).
+2. On startup, the bot automatically converts it into a seamless looping transparent GIF (`data/music-spin.gif`) using `ffmpeg-static` and uploads it as a Discord Application Emoji named `music_spin` (must be under Discord's 256 KB emoji limit).
+3. Subsequent restarts reuse the uploaded emoji automatically.
+
+> **Changing the icon later:** replace `assets/icon.png`, delete the `music_spin` emoji in **Developer Portal → Your App → Emojis**, delete `data/music-spin.gif`, and restart the bot.
+
+### 5. Register slash commands
 
 Run this once initially and whenever you add or edit commands:
 
@@ -80,7 +97,7 @@ npm run deploy-commands
 
 *(If commands don't appear immediately in Discord, press `Ctrl + R` / `Cmd + R` to reload.)*
 
-### 5. Run the bot
+### 6. Run the bot
 
 **Development (auto-restarts on file changes):**
 
@@ -105,8 +122,9 @@ npm start
 | `/skip` | Audio | Skips the current song (starts the 1-minute idle timer if no songs remain) |
 | `/stop` | Audio | Stops playback, clears the queue, and disconnects from voice immediately |
 | `/volume [level]` | Audio | Shows or sets playback volume (`0–200%`), saved per server across restarts |
+| `/menu` | Audio | Opens the interactive music player menu (also sent automatically when a track starts) |
 
-> `/skip`, `/stop`, and `/volume` (while audio is playing) require you to be in the same voice channel as the bot.
+> `/skip`, `/stop`, and `/volume` (while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
 
 ## Adding New Commands
 
@@ -119,15 +137,20 @@ npm start
 ## Project Structure
 
 ```text
-TomatoCrocs/
-├── data/
-│   └── settings.json        # Auto-created at runtime for saved server volumes (gitignored)
+discord-bot/
+├── assets/
+│   └── icon.png             # Custom 128×128 PNG used for the spinning player icon
+├── data/                    # Auto-created at runtime (gitignored)
+│   ├── music-spin.gif       # Generated spinning GIF uploaded as an Application Emoji
+│   └── settings.json        # Saved per-server settings (volume)
 ├── src/
 │   ├── commands/
 │   │   ├── index.ts         # Combines and exports all command categories
-│   │   ├── audio.ts         # /play, /skip, /stop, /volume
+│   │   ├── audio.ts         # /play, /skip, /stop, /volume, /menu
 │   │   └── misc.ts          # /ping, /gif (GIPHY)
 │   ├── music/
+│   │   ├── icon.ts          # Generates and uploads the spinning Application Emoji
+│   │   ├── menu.ts          # Builds the player embed/buttons and handles clicks/modals
 │   │   ├── player.ts        # Voice connection, queue, yt-dlp streaming, 1-min idle timeout, volume
 │   │   └── settings.ts      # Persists per-server settings (volume) to data/settings.json
 │   ├── types.ts             # Shared Command interface
@@ -146,6 +169,7 @@ TomatoCrocs/
 - **Commands not showing up:** Confirm you ran `npm run deploy-commands`, invited the bot with the `applications.commands` scope, and reloaded Discord.
 - **YouTube track fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
 - **Volume change fails or produces no sound:** Confirm `opusscript` and `ffmpeg-static` are installed (`npm install opusscript ffmpeg-static`).
+- **Spinning icon not appearing:** Check the `[ICON]` lines in your terminal on startup. Ensure `assets/icon.png` is a valid **128×128** PNG (not in `src/assets/` and not named `icon.png.png`). If `data/music-spin.gif` exceeds 256 KB, try a simpler PNG. If a broken GIF was created earlier, delete `data/music-spin.gif` and any broken `music_spin` emoji in the Developer Portal, then restart.
 - **`/gif` says key missing or fails:** Confirm `GIPHY_API_KEY` is set in `.env` and that you haven't hit GIPHY's free beta rate limit (100 req/hr).
 
 ## Attribution
