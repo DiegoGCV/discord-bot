@@ -1,0 +1,130 @@
+import {
+  GuildMember,
+  MessageFlags,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+} from 'discord.js';
+import {
+  enqueueTrack,
+  getMusicState,
+  skipTrack,
+  stopPlayback,
+} from '../music/player.js';
+import type { Command } from '../types.js';
+
+async function getVerifiedGuildId(
+  interaction: ChatInputCommandInteraction,
+): Promise<string | null> {
+  if (!interaction.guild) return null;
+
+  const state = getMusicState(interaction.guild.id);
+  if (!state) {
+    await interaction.reply({
+      content: 'Nothing is playing right now.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return null;
+  }
+
+  const member = interaction.member;
+  const voiceChannel = member instanceof GuildMember ? member.voice.channel : null;
+  if (!voiceChannel || voiceChannel.id !== state.connection.joinConfig.channelId) {
+    await interaction.reply({
+      content: 'You need to be in the same voice channel as the bot!',
+      flags: MessageFlags.Ephemeral,
+    });
+    return null;
+  }
+
+  return interaction.guild.id;
+}
+
+const play: Command = {
+  data: new SlashCommandBuilder()
+    .setName('play')
+    .setDescription('Plays a song in your voice channel')
+    .addStringOption((option) =>
+      option
+        .setName('query')
+        .setDescription('Song name or URL')
+        .setRequired(true),
+    ),
+
+  async execute(interaction) {
+    if (!interaction.guild) return;
+
+    const member = interaction.member;
+    const voiceChannel = member instanceof GuildMember ? member.voice.channel : null;
+
+    if (!voiceChannel) {
+      await interaction.reply({
+        content: 'Join a voice channel first!',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const query = interaction.options.getString('query', true);
+    await interaction.deferReply();
+
+    try {
+      const textChannel = interaction.channel?.isSendable() ? interaction.channel : null;
+      const { track, position, startedNow } = await enqueueTrack(
+        voiceChannel,
+        textChannel,
+        query,
+      );
+
+      await interaction.followUp(
+        startedNow
+          ? `Queued: **${track.title}**`
+          : `Added to queue (#${position}): **${track.title}**`,
+      );
+    } catch (error) {
+      console.error('Failed to play track:', error);
+      await interaction.followUp('Could not play that track. Check the console for details.');
+    }
+  },
+};
+
+const skip: Command = {
+  data: new SlashCommandBuilder()
+    .setName('skip')
+    .setDescription('Skips the current song'),
+
+  async execute(interaction) {
+    const guildId = await getVerifiedGuildId(interaction);
+    if (!guildId) return;
+
+    const result = skipTrack(guildId);
+    if (!result) {
+      await interaction.reply({
+        content: 'Nothing is playing right now.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    await interaction.reply(
+      result.hasNext
+        ? 'Skipped! Playing the next song...'
+        : 'Skipped! No more songs in the queue, leaving voice.',
+    );
+  },
+};
+
+const stop: Command = {
+  data: new SlashCommandBuilder()
+    .setName('stop')
+    .setDescription('Stops playback, clears the queue, and leaves voice'),
+
+  async execute(interaction) {
+    const guildId = await getVerifiedGuildId(interaction);
+    if (!guildId) return;
+
+    stopPlayback(guildId);
+    await interaction.reply('Stopped playback and cleared the queue.');
+  },
+};
+
+export const audioCommands: Command[] = [play, skip, stop];
