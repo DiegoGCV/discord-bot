@@ -108,7 +108,7 @@ const skip: Command = {
     await interaction.reply(
       result.hasNext
         ? 'Skipped! Playing the next song...'
-        : 'Skipped! No more songs in the queue, leaving voice.',
+        : 'Skipped! Leaving voice in 1 minute if nothing else is played.',
     );
   },
 };

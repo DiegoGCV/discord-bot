@@ -17,12 +17,15 @@ export interface Track {
   url: string;
 }
 
+const IDLE_TIMEOUT_MS = 60_000;
+
 interface GuildMusicState {
   connection: VoiceConnection;
   audioPlayer: AudioPlayer;
   queue: Track[];
   textChannel: SendableChannels | null;
   currentProcess: ChildProcess | null;
+  idleTimeout: ReturnType<typeof setTimeout> | null;
   playing: boolean;
 }
 
@@ -35,11 +38,19 @@ function killCurrentProcess(state: GuildMusicState) {
   state.currentProcess = null;
 }
 
+function clearIdleTimeout(state: GuildMusicState) {
+  if (state.idleTimeout) {
+    clearTimeout(state.idleTimeout);
+    state.idleTimeout = null;
+  }
+}
+
 function destroyMusicState(guildId: string) {
   const state = musicStates.get(guildId);
   if (!state) return;
 
   musicStates.delete(guildId);
+  clearIdleTimeout(state);
   state.queue.length = 0;
   killCurrentProcess(state);
   state.audioPlayer.stop(true);
@@ -96,12 +107,17 @@ async function playNext(guildId: string) {
   const state = musicStates.get(guildId);
   if (!state) return;
 
+  clearIdleTimeout(state);
   killCurrentProcess(state);
 
   const track = state.queue.shift();
   if (!track) {
     state.playing = false;
-    destroyMusicState(guildId);
+    state.idleTimeout = setTimeout(() => {
+      if (musicStates.get(guildId) === state && !state.playing) {
+        destroyMusicState(guildId);
+      }
+    }, IDLE_TIMEOUT_MS);
     return;
   }
 
@@ -182,6 +198,7 @@ export async function enqueueTrack(
       queue: [],
       textChannel,
       currentProcess: null,
+      idleTimeout: null,
       playing: false,
     };
 
@@ -215,6 +232,7 @@ export async function enqueueTrack(
     state.textChannel = textChannel;
   }
 
+  clearIdleTimeout(state);
   state.queue.push(track);
 
   if (!state.playing) {
