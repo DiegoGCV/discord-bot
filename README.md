@@ -25,6 +25,8 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 - **1-minute idle timeout**: stays connected in voice for 60 seconds after the queue ends (canceled automatically if another song is played)
 - **Persistent volume (`0–200%`)**: saved per server in `data/settings.json` across restarts
 - Random GIF search powered by **GIPHY**
+- Native Opus audio transcoding via `@discordjs/opus` for low CPU usage
+- Runtime environment/settings validation with `zod` and structured logging with `pino`
 - Clean `yt-dlp` process and voice connection cleanup
 - Credentials and API keys stored via `.env` using `dotenv`
 
@@ -67,7 +69,7 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 npm install
 ```
 
-_(Key runtime packages: `discord.js`, `@discordjs/voice`, `@snazzah/davey`, `dotenv`, `opusscript`, `ffmpeg-static`.)_
+_(Key runtime packages: `discord.js`, `@discordjs/voice`, `@discordjs/opus`, `@snazzah/davey`, `dotenv`, `ffmpeg-static`, `zod`, `pino`.)_
 
 ### 2. Create a Discord bot application
 
@@ -90,10 +92,14 @@ DISCORD_TOKEN=your_bot_token_here
 CLIENT_ID=your_application_id_here
 GUILD_ID=your_test_server_id_here
 GIPHY_API_KEY=your_giphy_api_key_here
+NODE_ENV=development
+LOG_LEVEL=info
 ```
 
 - `GUILD_ID` is optional: if set, `npm run deploy-commands` registers commands to that server for instant updates; if omitted, it registers them globally.
-- `GIPHY_API_KEY` is required for `/gif`.
+- `GIPHY_API_KEY` is required for `/gif` and **validated at startup** by `src/env.ts` (change it to `optionalNonEmpty` there if you want to run without `/gif`).
+- `NODE_ENV` is optional (defaults to `development`; accepts `development`, `production`, `test`).
+- `LOG_LEVEL` is optional (defaults to `info`; accepts `fatal`, `error`, `warn`, `info`, `debug`, `trace`).
 
 > Make sure `.env` and `data/` are listed in `.gitignore`.
 
@@ -107,7 +113,15 @@ If you want a custom spinning icon next to the **"Music Player"** title:
 
 > **Changing the icon later:** replace `assets/icon.png`, delete the `music_spin` emoji in **Developer Portal → Your App → Emojis**, delete `data/music-spin.gif`, and restart the bot.
 
-### 5. Register slash commands
+### 5. Install Git hooks (optional)
+
+If using [Lefthook](https://lefthook.dev/) (`lefthook.yml`), register the pre-commit hook once after cloning:
+
+```bash
+npx lefthook install
+```
+
+### 6. Register slash commands
 
 Run this once initially and whenever you add or edit commands:
 
@@ -117,7 +131,7 @@ npm run deploy-commands
 
 _(If commands don't appear immediately in Discord, press `Ctrl + R` / `Cmd + R` to reload.)_
 
-### 6. Run the bot
+### 7. Run the bot
 
 **Development (auto-restarts on file changes):**
 
@@ -132,13 +146,17 @@ npm run build
 npm start
 ```
 
-### 7. Formatting & linting (optional)
+_(Set `NODE_ENV=production` when running `npm start` so Pino skips `pino-pretty` and writes fast JSON logs.)_
 
-If using [Biome](https://biomejs.dev/) (`biome.json`):
+### 8. Code quality & checks
+
+The project uses **TypeScript 7**, **Biome** (formatting & linting), **Knip** (unused files/exports/dependencies), and **Lefthook** (pre-commit hooks):
 
 ```bash
-npm run check      # verify formatting & lint rules
-npm run check:fix  # auto-format & apply safe fixes
+npm run check      # verify formatting & lint rules (Biome)
+npm run check:fix  # auto-format & apply safe fixes (Biome)
+npm run knip       # find unused files, exports, and dependencies
+npm run build      # type-check & compile with TypeScript
 ```
 
 ## Commands
@@ -183,14 +201,18 @@ discord-bot/
 │   │   ├── icon.ts          # Generates and uploads the spinning Application Emoji
 │   │   ├── menu.ts          # Components V2 player card, "Up next" preview, queue embed, and handlers
 │   │   ├── player.ts        # Voice connection, queue, yt-dlp metadata/streaming, requester tracking, progress timer, idle timeout, volume
-│   │   └── settings.ts      # Persists per-server settings (volume) to data/settings.json
+│   │   └── settings.ts      # Persists and Zod-validates per-server settings (volume) in data/settings.json
+│   ├── env.ts               # Zod validation for environment variables
+│   ├── logger.ts            # Pino structured logger helper
 │   ├── types.ts             # Shared Command interface
 │   ├── deploy-commands.ts   # Registers slash commands from commands/index.ts
 │   └── index.ts             # Bot entry point and interaction router
 ├── .env                     # Bot credentials & API keys (gitignored)
 ├── .env.example             # Optional template of required environment variables
 ├── .gitignore
-├── biome.json               # Optional Biome formatting & linting config
+├── biome.json               # Biome formatting & linting config
+├── knip.json                # Knip unused code/dependency config
+├── lefthook.yml             # Lefthook pre-commit hook config
 ├── package.json
 ├── README.md
 └── tsconfig.json
@@ -203,7 +225,9 @@ discord-bot/
 - **Old menu buttons fail after updating to Components V2:** Run a fresh `/menu` command—older embed messages can't seamlessly convert in place.
 - **YouTube track fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
 - **Progress bar stops updating:** Only the latest active menu message updates (running `/menu` transfers updates to the new message), and updates stop automatically if that message is deleted.
-- **Volume change fails or produces no sound:** Confirm `opusscript` and `ffmpeg-static` are installed (`npm install opusscript ffmpeg-static`).
+- **Volume change fails or produces no sound:** Confirm `@discordjs/opus` and `ffmpeg-static` are installed (`npm install @discordjs/opus ffmpeg-static`). If prebuilt binaries aren't available for your platform/Node version, fall back to `opusscript`.
+- **Knip warnings or schema trust error:** Keep `@discordjs/opus` and `@snazzah/davey` under `ignoreDependencies` (`@discordjs/voice` loads them dynamically) and `"yt-dlp"` under `ignoreBinaries` (system CLI tool). Use `"$schema": "./node_modules/knip/schema.json"` in `knip.json` to avoid VS Code untrusted-domain warnings.
+- **`npm audit` reports `tar` vulnerabilities:** These come from the install-time chain `@discordjs/voice → prism-media → @discordjs/opus → @discordjs/node-pre-gyp → tar`, which only runs during `npm install` to unpack prebuilt binaries—never at runtime. They are safe to ignore until upstream updates; **do not** run `npm audit fix --force`.
 - **Spinning icon not appearing:** Check the `[ICON]` lines in your terminal on startup. Ensure `assets/icon.png` is a valid **128×128** PNG (not in `src/assets/` and not named `icon.png.png`). If `data/music-spin.gif` exceeds 256 KB, try a simpler PNG. If a broken GIF was created earlier, delete `data/music-spin.gif` and any broken `music_spin` emoji in the Developer Portal, then restart.
 - **`/gif` says key missing or fails:** Confirm `GIPHY_API_KEY` is set in `.env` and that you haven't hit GIPHY's free beta rate limit (100 req/hr).
 

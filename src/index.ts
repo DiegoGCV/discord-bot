@@ -1,4 +1,3 @@
-import "dotenv/config";
 import {
 	Client,
 	Collection,
@@ -7,15 +6,12 @@ import {
 	MessageFlags,
 } from "discord.js";
 import { commands } from "./commands/index.js";
+import { env } from "./env.js";
+import { logger } from "./logger.js";
 import { initMusicIcon } from "./music/icon.js";
 import { buildPlayerMenu, handlePlayerComponent } from "./music/menu.js";
 import { setTrackStartMenuBuilder } from "./music/player.js";
 import type { Command } from "./types.js";
-
-const token = process.env.DISCORD_TOKEN;
-if (!token) {
-	throw new Error("Missing DISCORD_TOKEN in .env");
-}
 
 setTrackStartMenuBuilder(buildPlayerMenu);
 
@@ -34,7 +30,7 @@ const client = new Client({
 });
 
 client.once(Events.ClientReady, async (readyClient) => {
-	console.log(`Logged in as ${readyClient.user.tag}!`);
+	logger.info({ tag: readyClient.user.tag }, "Bot logged in");
 	await initMusicIcon(readyClient);
 });
 
@@ -44,9 +40,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
 			try {
 				await handlePlayerComponent(interaction);
 			} catch (error) {
-				console.error(
-					`Error handling component ${interaction.customId}:`,
-					error,
+				logger.error(
+					{ err: error, customId: interaction.customId },
+					"Error handling music component",
 				);
 				const reply = {
 					content: "There was an error handling that action.",
@@ -54,9 +50,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
 				};
 
 				if (interaction.replied || interaction.deferred) {
-					await interaction.followUp(reply).catch(console.error);
+					await interaction.followUp(reply).catch((err) => {
+						logger.error({ err }, "Failed to send component error follow-up");
+					});
 				} else {
-					await interaction.reply(reply).catch(console.error);
+					await interaction.reply(reply).catch((err) => {
+						logger.error({ err }, "Failed to send component error reply");
+					});
 				}
 			}
 		}
@@ -71,18 +71,25 @@ client.on(Events.InteractionCreate, async (interaction) => {
 	try {
 		await command.execute(interaction);
 	} catch (error) {
-		console.error(`Error executing /${interaction.commandName}:`, error);
+		logger.error(
+			{ err: error, command: interaction.commandName },
+			"Error executing slash command",
+		);
 		const reply = {
 			content: "There was an error executing that command.",
 			flags: MessageFlags.Ephemeral as const,
 		};
 
 		if (interaction.replied || interaction.deferred) {
-			await interaction.followUp(reply).catch(console.error);
+			await interaction.followUp(reply).catch((err) => {
+				logger.error({ err }, "Failed to send command error follow-up");
+			});
 		} else {
-			await interaction.reply(reply).catch(console.error);
+			await interaction.reply(reply).catch((err) => {
+				logger.error({ err }, "Failed to send command error reply");
+			});
 		}
 	}
 });
 
-client.login(token);
+client.login(env.DISCORD_TOKEN);
