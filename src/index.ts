@@ -43,7 +43,11 @@ client.on(Events.VoiceStateUpdate, (oldState, newState) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-	if (interaction.isButton() || interaction.isModalSubmit()) {
+	if (
+		interaction.isButton() ||
+		interaction.isStringSelectMenu() ||
+		interaction.isModalSubmit()
+	) {
 		if (interaction.customId.startsWith("music:")) {
 			try {
 				await handlePlayerComponent(interaction);

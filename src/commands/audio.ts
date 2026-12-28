@@ -257,7 +257,22 @@ const pause: Command = {
 			return;
 		}
 
-		setPaused(guildId, true);
+		const result = setPaused(guildId, true);
+		if (result.status === "inactive") {
+			await interaction.reply({
+				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+		if (result.status === "cooldown") {
+			const seconds = (result.retryAfterMs / 1000).toFixed(1);
+			await interaction.reply({
+				content: `Slow down — wait ${seconds}s before toggling pause again.`,
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
 		await interaction.reply("Paused playback.");
 	},
 };
@@ -288,7 +303,22 @@ const resume: Command = {
 			return;
 		}
 
-		setPaused(guildId, false);
+		const result = setPaused(guildId, false);
+		if (result.status === "inactive") {
+			await interaction.reply({
+				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+		if (result.status === "cooldown") {
+			const seconds = (result.retryAfterMs / 1000).toFixed(1);
+			await interaction.reply({
+				content: `Slow down — wait ${seconds}s before toggling pause again.`,
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
 		await interaction.reply("Resumed playback.");
 	},
 };

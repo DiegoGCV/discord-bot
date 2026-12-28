@@ -2,7 +2,7 @@
 
 A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 
-It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with playlists, pause/resume, loop, history, a live-updating progress bar, song metadata, requester tracking, and a spinning custom icon, supports persistent per-server settings (volume, idle timeout, DJ-only mode), and organizes slash commands by category.
+It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with playlists, pause/resume, loop, history, a live-updating progress bar, dynamic album-art accent colors, a "Play now" queue dropdown, song metadata, requester tracking, and a spinning custom icon, supports persistent per-server settings (volume, idle timeout, DJ-only mode, custom player title), and organizes slash commands by category.
 
 ## Features
 
@@ -10,21 +10,26 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 - Shared command registry used by both the bot and the deploy script
 - Slash commands: `/ping`, `/gif`, `/play`, `/playlist`, `/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/volume`, `/timeout`, `/dj`, `/menu`
 - **Interactive Components V2 music player menu** (sent automatically whenever a song starts or advances, available anytime via `/menu`, and **deletes the previous menu message** so chat stays clean):
+  - **Custom player title** next to the spinning icon via `playerTitle` in `data/settings.json` (defaults to `"Music Player"`)
+  - **Dynamic album-art accent color** sampled once per track from the thumbnail using `ffmpeg-static` (turns yellow when paused, blurple when idle, purple fallback if extraction fails)
   - **Rich track details** fetched from `yt-dlp` (**artist/channel**, **duration**, and **thumbnail** artwork)
   - **Requester tracking** showing who queued each song in the player menu, queue view, and plain-text fallback
   - **Live progress bar** that automatically updates the latest active menu every 10 seconds using `@discordjs/voice` playback duration (freezes when paused and stops when idle, stopped, or deleted)
   - **Prev / Now / Next timeline** below the buttons displaying the previous, current (or paused), and next track with artists and durations
-  - **Row 1 (playback controls):**
-    - **Previous** — replays the previous song from history (last 10 tracks; works even during the idle window)
-    - **Pause / Resume** — toggles playback and freezes/resumes the progress bar (turns the card accent yellow while paused)
-    - **Skip** — skips the current track (bypasses `Track` loop cleanly)
-    - **Stop** — stops playback, clears the queue, and disconnects
-    - **Loop** — cycles repeat mode (`Off` → `Track` → `Queue`)
-  - **Row 2 (add & queue):**
-    - **Play** — opens a modal to search or paste a single YouTube URL
+  - **Row 1 (icon-only playback controls):**
+    - **`⏮️` Previous** — replays the previous song from history (last 10 tracks; works even during the idle window)
+    - **`⏸️` / `▶️` Pause / Resume** — switches icon and color between playing/paused, freezes/resumes the progress bar, turns the card accent yellow while paused, and includes a **2-second cooldown** (shared with `/pause` and `/resume`) to prevent spamming
+    - **`⏭️` Skip** — skips the current track (bypasses `Track` loop cleanly)
+    - **`⏹️` Stop** — stops playback, clears the queue, and disconnects
+    - **`🔁` / `🔂` / `🔁 All` Loop** — cycles repeat mode (`Off` → `Track` → `Queue`)
+  - **Row 2 (separate section for add & queue actions):**
+    - **`➕ Add Song`** — opens a modal to search or paste a single YouTube URL
     - **Playlist** — opens a modal to queue up to **50 songs** from a playlist URL
     - **Volume** — opens a modal pre-filled with the saved volume (`0–200%`)
     - **Queue** — displays the current track, requesters, loop mode, and upcoming playlist ephemerally
+  - **Row 3 (Play now dropdown — shown when the queue has songs):**
+    - Lists up to **25** upcoming songs
+    - Picking a song **moves only that track to the front and plays it immediately while keeping the rest of the queue intact** (sending the interrupted song to **Prev / History**, and to the back of the queue if `Loop: Queue` is active)
 - **Playlist support** (`/playlist <url> [shuffle]` and the **Playlist** button):
   - Fast extraction via `yt-dlp --flat-playlist -J` (up to **50 tracks** per playlist)
   - Automatically skips deleted/private/unavailable entries and reports how many were skipped
@@ -36,7 +41,7 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 - Per-server song queue with automatic track advancement
 - **Configurable idle & empty-channel timeouts** (`/timeout [minutes]`): stays connected in voice for `1–60` minutes (default `1`) after the queue ends or when everyone leaves the voice channel (canceled automatically if another song plays or someone rejoins)
 - **Per-server DJ-only mode** (`/dj`): restricts playback controls to a chosen role while keeping song requests open to everyone
-- **Persistent per-server settings** saved in `data/settings.json` (volume, idle timeout, DJ role) and validated with `zod`
+- **Persistent per-server settings** saved in `data/settings.json` (volume, idle timeout, DJ role, player title) and validated with `zod`
 - **Stream-error notifications**: notifies the text channel if a track fails to stream via `yt-dlp` before advancing
 - **Graceful shutdown** (`SIGINT` / `SIGTERM`): cleans up voice connections, timers, and running `yt-dlp` processes on exit
 - Random GIF search powered by **GIPHY** (with a 10-second request timeout)
@@ -119,7 +124,7 @@ LOG_LEVEL=info
 
 ### 4. Custom spinning menu icon (optional)
 
-If you want a custom spinning icon next to the **"Music Player"** title:
+If you want a custom spinning icon next to the player title:
 
 1. Place a **`128×128` PNG** image at **`assets/icon.png`** (a transparent background looks best).
 2. On startup, the bot automatically converts it into a seamless looping transparent GIF (`data/music-spin.gif`) using `ffmpeg-static` and uploads it as a Discord Application Emoji named `music_spin` (must be under Discord's 256 KB emoji limit).
@@ -164,45 +169,47 @@ _(Set `NODE_ENV=production` when running `npm start` so Pino skips `pino-pretty`
 
 ### 8. Code quality & checks
 
-The project uses **TypeScript 7**, **Biome** (formatting & linting), **Knip** (unused files/exports/dependencies), and **Lefthook** (pre-commit hooks):
+The project uses **TypeScript 7**, **Biome** (formatting, linting, and `assist.actions.source.organizeImports`), **Knip** (unused files/exports/dependencies), and **Lefthook** (pre-commit hooks):
 
 ```bash
-npm run check      # verify formatting & lint rules (Biome)
-npm run check:fix  # auto-format & apply safe fixes (Biome)
+npm run check      # verify formatting, imports & lint rules (Biome)
+npm run check:fix  # auto-format, sort imports & apply safe fixes (Biome)
 npm run knip       # find unused files, exports, and dependencies
 npm run build      # type-check & compile with TypeScript
 ```
 
 ## Commands
 
-| Command                     | Category | Description                                                                                 |
-| --------------------------- | -------- | ------------------------------------------------------------------------------------------- |
-| `/ping`                     | Misc     | Replies with `Pong!`                                                                        |
-| `/gif <query>`              | Misc     | Sends a random GIF from GIPHY matching your search term                                     |
-| `/play <query>`             | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)         |
-| `/playlist <url> [shuffle]` | Audio    | Queues up to 50 songs from a playlist URL, with an optional shuffle toggle                  |
-| `/pause`                    | Audio    | Pauses the current song                                                                     |
-| `/resume`                   | Audio    | Resumes paused playback                                                                     |
-| `/previous`                 | Audio    | Plays the previous song from history (last 10 tracks)                                       |
-| `/skip`                     | Audio    | Skips the current song (bypasses `Track` loop; starts the idle timer if nothing remains)    |
-| `/jump <position>`          | Audio    | Skips straight to a specific song in the queue (starting at `1`)                            |
-| `/stop`                     | Audio    | Stops playback, clears the queue, and disconnects from voice immediately                    |
-| `/loop <mode>`              | Audio    | Sets repeat mode: `Off`, `Track`, or `Queue`                                                |
-| `/shuffle`                  | Audio    | Shuffles the upcoming songs in the queue                                                    |
-| `/remove <position>`        | Audio    | Removes a song from the queue by its position number (from the Queue list, starting at `1`) |
-| `/clear`                    | Audio    | Clears all upcoming songs without stopping the current song                                 |
-| `/volume [level]`           | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts                  |
-| `/timeout [minutes]`        | Audio    | _(Manage Server)_ Shows or sets the idle/empty-channel disconnect timer (`1–60` minutes)    |
-| `/dj set <role>`            | Audio    | _(Manage Server)_ Restricts playback controls to members with the given DJ role             |
-| `/dj off`                   | Audio    | _(Manage Server)_ Disables DJ-only mode so anyone in voice can control playback             |
-| `/dj status`                | Audio    | _(Manage Server)_ Shows whether DJ-only mode is enabled and which role is set               |
-| `/menu`                     | Audio    | Opens the interactive music player menu (replaces the previous active menu message)         |
+| Command                     | Category | Description                                                                                             |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------------------------- |
+| `/ping`                     | Misc     | Replies with `Pong!`                                                                                    |
+| `/gif <query>`              | Misc     | Sends a random GIF from GIPHY matching your search term                                                 |
+| `/play <query>`             | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)                     |
+| `/playlist <url> [shuffle]` | Audio    | Queues up to 50 songs from a playlist URL, with an optional shuffle toggle                              |
+| `/pause`                    | Audio    | Pauses the current song (2-second toggle cooldown)                                                      |
+| `/resume`                   | Audio    | Resumes paused playback (2-second toggle cooldown)                                                      |
+| `/previous`                 | Audio    | Plays the previous song from history (last 10 tracks)                                                   |
+| `/skip`                     | Audio    | Skips the current song (bypasses `Track` loop; starts the idle timer if nothing remains)                |
+| `/jump <position>`          | Audio    | Skips straight to a specific song in the queue (drops earlier tracks unless `Loop: Queue` is active)    |
+| `/stop`                     | Audio    | Stops playback, clears the queue, and disconnects from voice immediately                                |
+| `/loop <mode>`              | Audio    | Sets repeat mode: `Off`, `Track`, or `Queue`                                                            |
+| `/shuffle`                  | Audio    | Shuffles the upcoming songs in the queue                                                                |
+| `/remove <position>`        | Audio    | Removes a song from the queue by its position number (from the Queue list, starting at `1`)             |
+| `/clear`                    | Audio    | Clears all upcoming songs without stopping the current song                                             |
+| `/volume [level]`           | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts                              |
+| `/timeout [minutes]`        | Audio    | _(Manage Server)_ Shows or sets the idle/empty-channel disconnect timer (`1–60` minutes)                |
+| `/dj set <role>`            | Audio    | _(Manage Server)_ Restricts playback controls to members with the given DJ role                         |
+| `/dj off`                   | Audio    | _(Manage Server)_ Disables DJ-only mode so anyone in voice can control playback                         |
+| `/dj status`                | Audio    | _(Manage Server)_ Shows whether DJ-only mode is enabled and which role is set                           |
+| `/menu`                     | Audio    | Opens the interactive music player menu (replaces the previous active menu message)                     |
 
-> Playback, loop, and queue commands (`/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, and `/volume` while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
+> Playback, loop, and queue controls (`/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/volume <level>`, and the matching menu buttons + **Play now** dropdown) require you to be in the same voice channel as the bot (and pass DJ checks when enabled).
+>
+> **Dropdown vs. `/jump`:** Selecting a song from the menu's **Play now** dropdown keeps every other queued song intact; `/jump <position>` skips past the tracks before it (or rotates them to the back in `Loop: Queue`).
 >
 > Only the **latest active menu message** per server updates its progress bar automatically to stay safely within Discord's rate limits.
 
-## DJ-Only Mode (`/dj`) & `data/settings.json`
+## Per-Server Settings & DJ-Only Mode (`/dj`)
 
 By default, DJ-only mode is **disabled**, so anyone in the voice channel can control playback.
 
@@ -224,33 +231,36 @@ Even when DJ-only mode is enabled, these users keep full control so nobody gets 
 
 ### Restricted vs. open actions
 
-- **Restricted (DJ / Admin / solo listener):** `/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, setting `/volume <level>`, and the matching menu buttons (`Previous`, `Pause/Resume`, `Skip`, `Stop`, `Loop`, `Volume`)
-- **Open to everyone:** `/play`, `/playlist`, viewing `/volume`, `/menu`, and the `Play`, `Playlist`, `Queue` buttons
+- **Restricted (DJ / Admin / solo listener):** `/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, setting `/volume <level>`, the matching menu buttons (`⏮️`, `⏸️`/`▶️`, `⏭️`, `⏹️`, `🔁`, `Volume`), and the **Play now** queue dropdown
+- **Open to everyone:** `/play`, `/playlist`, viewing `/volume`, `/menu`, and the `➕ Add Song`, `Playlist`, and `Queue` buttons
 
-### How it's stored in `data/settings.json`
+### How settings are stored in `data/settings.json`
 
 All per-server settings live in `data/settings.json` (auto-created at runtime and gitignored), keyed by Discord **server (guild) ID**:
 
 ```json
 {
-	"123456789012345678": {
-		"volume": 100,
-		"idleTimeoutMinutes": 5,
-		"djRoleId": "987654321098765432"
-	},
-	"234567890123456789": {
-		"volume": 75,
-		"idleTimeoutMinutes": 1,
-		"djRoleId": null
-	}
+  "123456789012345678": {
+    "volume": 100,
+    "idleTimeoutMinutes": 5,
+    "djRoleId": "987654321098765432",
+    "playerTitle": "Late Night Radio"
+  },
+  "234567890123456789": {
+    "volume": 75,
+    "idleTimeoutMinutes": 1,
+    "djRoleId": null,
+    "playerTitle": "Music Player"
+  }
 }
 ```
 
 - **`volume`** (`0–200`, default `100`): saved playback volume percentage.
 - **`idleTimeoutMinutes`** (`1–60`, default `1`): minutes to wait before disconnecting when the queue finishes or the voice channel becomes empty.
 - **`djRoleId`** (`string | null`, default `null`): Discord role ID for DJ-only mode, or `null` when disabled.
-- **Backwards compatible:** Older `settings.json` entries containing only `{ "volume": 80 }` load cleanly and automatically fill in the default values via Zod.
-- **Editing manually:** Enable **Developer Mode** in Discord (`Settings → Advanced`), right-click the role → **Copy Role ID**, paste it as `djRoleId`, and **restart the bot** (settings are loaded into memory on startup).
+- **`playerTitle`** (`string`, default `"Music Player"`): custom label shown next to the spinning icon in the player menu (trimmed, max 60 chars; omitted, empty, or `null` falls back to `"Music Player"`).
+- **Backwards compatible:** Older `settings.json` entries missing newer keys load cleanly and automatically fill in defaults via Zod.
+- **Editing manually:** To get a role ID, enable **Developer Mode** in Discord (`Settings → Advanced`), right-click the role → **Copy Role ID**, paste it as `djRoleId`. Any manual edits to `data/settings.json` (such as `playerTitle`) take effect after **restarting the bot**, since settings are loaded into memory on startup.
 
 ## Adding New Commands
 
@@ -268,7 +278,7 @@ discord-bot/
 │   └── icon.png             # Custom 128×128 PNG used for the spinning player icon
 ├── data/                    # Auto-created at runtime (gitignored)
 │   ├── music-spin.gif       # Generated spinning GIF uploaded as an Application Emoji
-│   └── settings.json        # Saved per-server settings (volume, idleTimeoutMinutes, djRoleId)
+│   └── settings.json        # Saved per-server settings (volume, idleTimeoutMinutes, djRoleId, playerTitle)
 ├── src/
 │   ├── commands/
 │   │   ├── index.ts         # Combines and exports all command categories
@@ -276,18 +286,18 @@ discord-bot/
 │   │   └── misc.ts          # /ping, /gif (GIPHY)
 │   ├── music/
 │   │   ├── icon.ts          # Generates and uploads the spinning Application Emoji
-│   │   ├── menu.ts          # Components V2 player card, Prev/Now/Next timeline, queue embed, DJ checks, and button/modal handlers
-│   │   ├── player.ts        # Voice connection, queue, history, playlists, pause/loop/jump, DJ check, metadata/streaming, error notices, progress timer, idle & empty-channel timeouts, shutdown
+│   │   ├── menu.ts          # Components V2 player card, icon transport controls, Play now dropdown, Prev/Now/Next timeline, queue embed, DJ checks, and component handlers
+│   │   ├── player.ts        # Voice connection, queue, history, playlists, pause/cooldown/loop/jump/play-now, DJ check, metadata/streaming, accent color extraction, error notices, progress timer, idle & empty-channel timeouts, shutdown
 │   │   └── settings.ts      # Persists and Zod-validates per-server settings in data/settings.json
 │   ├── env.ts               # Zod validation for environment variables
 │   ├── logger.ts            # Pino structured logger helper
 │   ├── types.ts             # Shared Command interface
 │   ├── deploy-commands.ts   # Registers slash commands from commands/index.ts
-│   └── index.ts             # Bot entry point, voice state listener, interaction router, graceful shutdown
+│   └── index.ts             # Bot entry point, voice state listener, interaction router (buttons, select menus, modals, slash commands), graceful shutdown
 ├── .env                     # Bot credentials & API keys (gitignored)
 ├── .env.example             # Optional template of required environment variables
 ├── .gitignore
-├── biome.json               # Biome formatting & linting config
+├── biome.json               # Biome formatting, import sorting & linting config
 ├── knip.json                # Knip unused code/dependency config
 ├── lefthook.yml             # Lefthook pre-commit hook config
 ├── package.json
@@ -300,8 +310,11 @@ discord-bot/
 - **`Error: Used disallowed intents`:** Make sure **Message Content Intent** is toggled ON under **Bot → Privileged Gateway Intents** in the Developer Portal and saved (or remove `MessageContent` from `intents` in `src/index.ts` if you only use slash commands).
 - **Commands not showing up:** Confirm you ran `npm run deploy-commands`, invited the bot with the `applications.commands` scope, and reloaded Discord.
 - **Old menu buttons fail after updating to Components V2:** Run a fresh `/menu` command—older embed messages can't seamlessly convert in place.
+- **"Play now" dropdown not showing:** It only appears when there is at least 1 upcoming song in the queue (`Queue: 1` or more).
+- **Accent color bar missing or unchanged:** If the thumbnail fails to download or `ffmpeg-static` isn't available, the card falls back to purple (`#9b59ff`), yellow when paused (`#fee75c`), and blurple when idle (`#5865f2`).
 - **YouTube track or playlist fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
 - **Playlist link rejected:** `/playlist` only accepts regular playlist URLs (not single-video links or endless YouTube Mix/Radio links containing `list=RD...`). Use `/play` for single songs.
+- **Pause/Play says "Slow down":** A 2-second cooldown prevents spamming pause/resume across both the button and `/pause` + `/resume`.
 - **Progress bar stops updating:** Updates pause automatically while playback is paused, only track the latest active menu message (running `/menu` replaces the previous menu), and stop if that message is deleted.
 - **Bot leaves voice unexpectedly:** The bot disconnects automatically after the server's configured `/timeout` (default `1 minute`) when the queue finishes **or** when all human listeners leave the voice channel.
 - **DJ-only mode blocks someone unexpectedly:** Check `/dj status` to confirm the role set. Remember `Manage Server` / `Administrator` members and solo listeners (alone with the bot) bypass it automatically. If you edited `data/settings.json` by hand, restart the bot to reload it.

@@ -13,6 +13,9 @@ import {
 	SectionBuilder,
 	SeparatorBuilder,
 	SeparatorSpacingSize,
+	StringSelectMenuBuilder,
+	type StringSelectMenuInteraction,
+	StringSelectMenuOptionBuilder,
 	TextDisplayBuilder,
 	TextInputBuilder,
 	TextInputStyle,
@@ -28,6 +31,7 @@ import {
 	getQueueSnapshot,
 	hasDjPermission,
 	MAX_PLAYLIST_TRACKS,
+	playQueuedTrackNow,
 	previousTrack,
 	setVolume,
 	skipTrack,
@@ -39,6 +43,7 @@ import {
 import {
 	getGuildDjRoleId,
 	getGuildIdleTimeoutMinutes,
+	getGuildPlayerTitle,
 	getGuildVolume,
 } from "./settings.js";
 
@@ -52,10 +57,20 @@ const ID = {
 	playlist: "music:playlist",
 	volume: "music:volume",
 	queue: "music:queue",
+	playNowSelect: "music:play-now",
 	playModal: "music:modal:play",
 	playlistModal: "music:modal:playlist",
 	volumeModal: "music:modal:volume",
 } as const;
+
+const MAX_SELECT_OPTIONS = 25;
+
+type PlayerInteraction =
+	ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction;
+
+function truncate(text: string, maxLength: number): string {
+	return text.length > maxLength ? `${text.slice(0, maxLength - 3)}...` : text;
+}
 
 function formatMinutes(minutes: number): string {
 	return minutes === 1 ? "1 minute" : `${minutes} minutes`;
@@ -90,11 +105,7 @@ function buildProgressBar(
 }
 
 function formatTimelineEntry(track: Track, bold = false): string {
-	const maxTitle = 55;
-	const shortTitle =
-		track.title.length > maxTitle
-			? `${track.title.slice(0, maxTitle - 3)}...`
-			: track.title;
+	const shortTitle = truncate(track.title, 55);
 	const duration = track.duration ? formatTime(track.duration) : "Live";
 	const titlePart = bold
 		? `**[${shortTitle}](${track.url})**`
@@ -105,13 +116,14 @@ function formatTimelineEntry(track: Track, bold = false): string {
 export function buildPlayerMenu(guildId: string) {
 	const snapshot = getQueueSnapshot(guildId);
 	const icon = getMusicIcon();
-	const header = icon ? `${icon} Music Player` : "Music Player";
+	const playerTitle = getGuildPlayerTitle(guildId);
+	const header = icon ? `${icon} ${playerTitle}` : playerTitle;
 	const timeoutLabel = formatMinutes(snapshot.idleTimeoutMinutes);
 
 	const accentColor = snapshot.paused
 		? 0xfee75c
 		: snapshot.playing
-			? 0x9b59ff
+			? (snapshot.currentTrack?.accentColor ?? 0x9b59ff)
 			: 0x5865f2;
 
 	const loopLabel =
@@ -120,13 +132,6 @@ export function buildPlayerMenu(guildId: string) {
 			: snapshot.loopMode === "track"
 				? "Track"
 				: "Queue";
-
-	const loopButtonLabel =
-		snapshot.loopMode === "off"
-			? "Loop"
-			: snapshot.loopMode === "track"
-				? "Loop: 1"
-				: "Loop: All";
 
 	const container = new ContainerBuilder().setAccentColor(accentColor);
 
@@ -191,39 +196,47 @@ export function buildPlayerMenu(guildId: string) {
 	const controlsRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
 		new ButtonBuilder()
 			.setCustomId(ID.previous)
-			.setLabel("Previous")
+			.setEmoji("⏮️")
 			.setStyle(ButtonStyle.Secondary)
 			.setDisabled(!snapshot.previousTrack),
 		new ButtonBuilder()
 			.setCustomId(ID.pause)
-			.setLabel(snapshot.paused ? "Resume" : "Pause")
+			.setEmoji(snapshot.playing && !snapshot.paused ? "⏸️" : "▶️")
 			.setStyle(snapshot.paused ? ButtonStyle.Success : ButtonStyle.Primary)
 			.setDisabled(!snapshot.playing),
 		new ButtonBuilder()
 			.setCustomId(ID.skip)
-			.setLabel("Skip")
+			.setEmoji("⏭️")
 			.setStyle(ButtonStyle.Primary)
 			.setDisabled(!snapshot.playing),
 		new ButtonBuilder()
 			.setCustomId(ID.stop)
-			.setLabel("Stop")
-			.setStyle(ButtonStyle.Danger)
+			.setEmoji("⬛")
+			.setStyle(ButtonStyle.Primary)
 			.setDisabled(!snapshot.connected),
-		new ButtonBuilder()
-			.setCustomId(ID.loop)
-			.setLabel(loopButtonLabel)
-			.setStyle(
-				snapshot.loopMode === "off"
-					? ButtonStyle.Secondary
-					: ButtonStyle.Primary,
-			)
-			.setDisabled(!snapshot.connected),
+		snapshot.loopMode === "queue"
+			? new ButtonBuilder()
+					.setCustomId(ID.loop)
+					.setEmoji("🔁")
+					.setLabel("All")
+					.setStyle(ButtonStyle.Primary)
+					.setDisabled(!snapshot.connected)
+			: new ButtonBuilder()
+					.setCustomId(ID.loop)
+					.setEmoji(snapshot.loopMode === "track" ? "🔂" : "🔁")
+					.setStyle(
+						snapshot.loopMode === "track"
+							? ButtonStyle.Primary
+							: ButtonStyle.Secondary,
+					)
+					.setDisabled(!snapshot.connected),
 	);
 
 	const actionsRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
 		new ButtonBuilder()
 			.setCustomId(ID.play)
-			.setLabel("Play")
+			.setEmoji("➕")
+			.setLabel("Add Song")
 			.setStyle(ButtonStyle.Success),
 		new ButtonBuilder()
 			.setCustomId(ID.playlist)
@@ -245,7 +258,35 @@ export function buildPlayerMenu(guildId: string) {
 				.setDivider(true)
 				.setSpacing(SeparatorSpacingSize.Small),
 		)
-		.addActionRowComponents(controlsRow, actionsRow);
+		.addActionRowComponents(controlsRow)
+		.addSeparatorComponents(
+			new SeparatorBuilder()
+				.setDivider(true)
+				.setSpacing(SeparatorSpacingSize.Small),
+		)
+		.addActionRowComponents(actionsRow);
+
+	if (snapshot.queue.length > 0) {
+		const options = snapshot.queue
+			.slice(0, MAX_SELECT_OPTIONS)
+			.map((track, index) => {
+				const duration = track.duration ? formatTime(track.duration) : "Live";
+				return new StringSelectMenuOptionBuilder()
+					.setLabel(truncate(`${index + 1}. ${track.title}`, 100))
+					.setDescription(truncate(`${track.artist} · ${duration}`, 100))
+					.setValue(String(index + 1));
+			});
+
+		const playNowRow =
+			new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+				new StringSelectMenuBuilder()
+					.setCustomId(ID.playNowSelect)
+					.setPlaceholder("Play a queued song now...")
+					.addOptions(options),
+			);
+
+		container.addActionRowComponents(playNowRow);
+	}
 
 	const timelineLines: string[] = [];
 	if (snapshot.previousTrack) {
@@ -297,11 +338,9 @@ function buildQueueEmbed(guildId: string) {
 
 		const limit = 15;
 		for (const [index, track] of snapshot.queue.slice(0, limit).entries()) {
-			const title =
-				track.title.length > 100
-					? `${track.title.slice(0, 97)}...`
-					: track.title;
-			lines.push(`${index + 1}. ${title} — *${track.requestedBy}*`);
+			lines.push(
+				`${index + 1}. ${truncate(track.title, 100)} — *${track.requestedBy}*`,
+			);
 		}
 
 		if (snapshot.queue.length > limit) {
@@ -323,15 +362,13 @@ function buildQueueEmbed(guildId: string) {
 		.setFooter({ text: `Volume: ${snapshot.volume}% · Loop: ${loopText}` });
 }
 
-function getMemberVoiceChannel(
-	interaction: ButtonInteraction | ModalSubmitInteraction,
-) {
+function getMemberVoiceChannel(interaction: PlayerInteraction) {
 	const member = interaction.member;
 	return member instanceof GuildMember ? member.voice.channel : null;
 }
 
 async function ensureDjPermission(
-	interaction: ButtonInteraction | ModalSubmitInteraction,
+	interaction: PlayerInteraction,
 ): Promise<boolean> {
 	if (!interaction.guild) return false;
 	const member = interaction.member;
@@ -351,7 +388,7 @@ async function ensureDjPermission(
 }
 
 async function ensureControlAccess(
-	interaction: ButtonInteraction | ModalSubmitInteraction,
+	interaction: PlayerInteraction,
 ): Promise<boolean> {
 	if (!interaction.guild) return false;
 
@@ -371,6 +408,35 @@ async function ensureControlAccess(
 	}
 
 	return ensureDjPermission(interaction);
+}
+
+async function handleSelectMenu(interaction: StringSelectMenuInteraction) {
+	if (!interaction.guild) return;
+	const guildId = interaction.guild.id;
+
+	if (interaction.customId === ID.playNowSelect) {
+		if (!(await ensureControlAccess(interaction))) return;
+
+		const position = Number(interaction.values[0]);
+		if (!Number.isInteger(position) || position < 1) {
+			await interaction.reply({
+				content: "Invalid queue selection.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		const target = playQueuedTrackNow(guildId, position);
+		if (!target) {
+			await interaction.reply({
+				content: "That song is no longer in the queue.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.update(buildPlayerMenu(guildId));
+	}
 }
 
 async function handleButton(interaction: ButtonInteraction) {
@@ -488,10 +554,19 @@ async function handleButton(interaction: ButtonInteraction) {
 	if (interaction.customId === ID.pause) {
 		if (!(await ensureControlAccess(interaction))) return;
 
-		const paused = togglePause(guildId);
-		if (paused === null) {
+		const result = togglePause(guildId, false);
+		if (result.status === "inactive") {
 			await interaction.reply({
 				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		if (result.status === "cooldown") {
+			const seconds = (result.retryAfterMs / 1000).toFixed(1);
+			await interaction.reply({
+				content: `Slow down — wait ${seconds}s before toggling pause again.`,
 				flags: MessageFlags.Ephemeral,
 			});
 			return;
@@ -697,11 +772,11 @@ async function handleModal(interaction: ModalSubmitInteraction) {
 	}
 }
 
-export async function handlePlayerComponent(
-	interaction: ButtonInteraction | ModalSubmitInteraction,
-) {
+export async function handlePlayerComponent(interaction: PlayerInteraction) {
 	if (interaction.isButton()) {
 		await handleButton(interaction);
+	} else if (interaction.isStringSelectMenu()) {
+		await handleSelectMenu(interaction);
 	} else {
 		await handleModal(interaction);
 	}

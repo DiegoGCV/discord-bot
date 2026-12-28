@@ -21,6 +21,7 @@ import {
 	type VoiceBasedChannel,
 	type VoiceState,
 } from "discord.js";
+import ffmpegStatic from "ffmpeg-static";
 import { logger } from "../logger.js";
 import {
 	getGuildDjRoleId,
@@ -30,11 +31,18 @@ import {
 } from "./settings.js";
 
 const PROGRESS_UPDATE_MS = 10_000; // 10 seconds (safe for Discord rate limits)
+const PAUSE_COOLDOWN_MS = 2_000; // 2 seconds between pause/resume toggles
 const MAX_HISTORY = 10;
 const MAX_STDERR_CHARS = 1_500;
+const MAX_THUMBNAIL_BYTES = 5_000_000;
+const COLOR_EXTRACT_TIMEOUT_MS = 4_000;
 export const MAX_PLAYLIST_TRACKS = 50;
 
 type PlayerMenuPayload = MessageCreateOptions & MessageEditOptions;
+type PauseResult =
+	| { status: "ok"; paused: boolean }
+	| { status: "cooldown"; retryAfterMs: number }
+	| { status: "inactive" };
 export type LoopMode = "off" | "track" | "queue";
 
 export class UserFacingError extends Error {
@@ -50,6 +58,7 @@ export interface Track {
 	artist: string;
 	duration: number | null; // seconds
 	thumbnail: string | null;
+	accentColor?: number | null;
 	requestedBy: string;
 }
 
@@ -78,6 +87,7 @@ interface GuildMusicState {
 	goingPrevious: boolean;
 	paused: boolean;
 	playing: boolean;
+	lastPauseToggleAt: number;
 }
 
 const musicStates = new Map<string, GuildMusicState>();
@@ -249,6 +259,88 @@ function pickThumbnail(entry: {
 		}
 	}
 	return null;
+}
+
+async function extractAccentColor(
+	thumbnailUrl: string,
+): Promise<number | null> {
+	if (!ffmpegStatic) return null;
+
+	try {
+		const response = await fetch(thumbnailUrl, {
+			signal: AbortSignal.timeout(COLOR_EXTRACT_TIMEOUT_MS),
+		});
+		if (!response.ok) return null;
+
+		const buffer = Buffer.from(await response.arrayBuffer());
+		if (buffer.length === 0 || buffer.length > MAX_THUMBNAIL_BYTES) return null;
+
+		const rgb = await new Promise<Buffer | null>((resolve) => {
+			const proc = spawn(
+				ffmpegStatic as string,
+				[
+					"-loglevel",
+					"error",
+					"-i",
+					"pipe:0",
+					"-vf",
+					"scale=64:64,crop=48:36,scale=1:1",
+					"-frames:v",
+					"1",
+					"-f",
+					"rawvideo",
+					"-pix_fmt",
+					"rgb24",
+					"pipe:1",
+				],
+				{ stdio: ["pipe", "pipe", "ignore"] },
+			);
+
+			const timer = setTimeout(() => proc.kill(), COLOR_EXTRACT_TIMEOUT_MS);
+			const chunks: Buffer[] = [];
+
+			proc.stdout.on("data", (chunk: Buffer) => {
+				chunks.push(chunk);
+			});
+			proc.stdin.on("error", () => {});
+			proc.on("error", () => {
+				clearTimeout(timer);
+				resolve(null);
+			});
+			proc.on("close", (code) => {
+				clearTimeout(timer);
+				if (code !== 0) {
+					resolve(null);
+					return;
+				}
+				const combined = Buffer.concat(chunks);
+				resolve(combined.length >= 3 ? combined : null);
+			});
+
+			proc.stdin.end(buffer);
+		});
+
+		if (!rgb) return null;
+
+		let r = rgb[0] ?? 0;
+		let g = rgb[1] ?? 0;
+		let b = rgb[2] ?? 0;
+
+		const max = Math.max(r, g, b);
+		if (max === 0) return null;
+
+		// Lift very dark covers slightly so the accent bar stands out on dark mode.
+		if (max < 90) {
+			const factor = 90 / max;
+			r = Math.min(255, Math.round(r * factor));
+			g = Math.min(255, Math.round(g * factor));
+			b = Math.min(255, Math.round(b * factor));
+		}
+
+		return (r << 16) | (g << 8) | b;
+	} catch {
+		return null;
+	}
 }
 
 function countHumansInVoice(guild: VoiceState["guild"], channelId: string) {
@@ -537,6 +629,7 @@ function getOrCreateMusicState(
 			goingPrevious: false,
 			paused: false,
 			playing: false,
+			lastPauseToggleAt: 0,
 		};
 
 		musicStates.set(guildId, state);
@@ -638,6 +731,14 @@ async function playNext(guildId: string) {
 			if (track.artist === "Unknown artist") track.artist = enriched.artist;
 			if (!track.thumbnail) track.thumbnail = enriched.thumbnail;
 			if (track.duration === null) track.duration = enriched.duration;
+		}
+	}
+
+	// Sample the thumbnail once per track for the card's left accent color.
+	if (track.thumbnail && track.accentColor === undefined) {
+		track.accentColor = await extractAccentColor(track.thumbnail);
+		if (musicStates.get(guildId) !== state || state.currentTrack !== track) {
+			return;
 		}
 	}
 
@@ -892,11 +993,22 @@ export async function enqueuePlaylist(
 	};
 }
 
-export function setPaused(guildId: string, paused: boolean): boolean | null {
+export function setPaused(
+	guildId: string,
+	paused: boolean,
+	notifyMenu = true,
+): PauseResult {
 	const state = musicStates.get(guildId);
-	if (!state?.playing) return null;
+	if (!state?.playing) return { status: "inactive" };
 
-	if (state.paused === paused) return paused;
+	if (state.paused === paused) return { status: "ok", paused };
+
+	const remaining = PAUSE_COOLDOWN_MS - (Date.now() - state.lastPauseToggleAt);
+	if (remaining > 0) {
+		return { status: "cooldown", retryAfterMs: remaining };
+	}
+
+	state.lastPauseToggleAt = Date.now();
 
 	if (paused) {
 		state.audioPlayer.pause();
@@ -908,14 +1020,17 @@ export function setPaused(guildId: string, paused: boolean): boolean | null {
 		startProgressInterval(guildId, state);
 	}
 
-	updateMenuMessage(guildId, state);
-	return state.paused;
+	if (notifyMenu) {
+		updateMenuMessage(guildId, state);
+	}
+
+	return { status: "ok", paused: state.paused };
 }
 
-export function togglePause(guildId: string): boolean | null {
+export function togglePause(guildId: string, notifyMenu = true): PauseResult {
 	const state = musicStates.get(guildId);
-	if (!state?.playing) return null;
-	return setPaused(guildId, !state.paused);
+	if (!state?.playing) return { status: "inactive" };
+	return setPaused(guildId, !state.paused, notifyMenu);
 }
 
 export function skipTrack(guildId: string): { hasNext: boolean } | null {
@@ -953,6 +1068,32 @@ export function jumpToTrack(guildId: string, position: number): Track | null {
 	}
 
 	return target;
+}
+
+export function playQueuedTrackNow(
+	guildId: string,
+	position: number,
+): Track | null {
+	const state = musicStates.get(guildId);
+	if (!state) return null;
+
+	if (position < 1 || position > state.queue.length) return null;
+
+	const [selected] = state.queue.splice(position - 1, 1);
+	if (!selected) return null;
+
+	state.queue.unshift(selected);
+	clearIdleTimeout(state);
+
+	if (state.playing) {
+		state.skipRequested = true;
+		state.audioPlayer.stop();
+	} else {
+		state.playing = true;
+		void playNext(guildId);
+	}
+
+	return selected;
 }
 
 export function previousTrack(guildId: string): boolean {

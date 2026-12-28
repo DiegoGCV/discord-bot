@@ -7,6 +7,8 @@ const DEFAULT_VOLUME = 100;
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 1;
 const MIN_IDLE_TIMEOUT_MINUTES = 1;
 const MAX_IDLE_TIMEOUT_MINUTES = 60;
+const DEFAULT_PLAYER_TITLE = "Music Player";
+const MAX_PLAYER_TITLE_LENGTH = 60;
 const SETTINGS_FILE = resolve(process.cwd(), "data", "settings.json");
 
 function clampVolume(volume: number): number {
@@ -20,6 +22,14 @@ function clampIdleTimeoutMinutes(minutes: number): number {
 	);
 }
 
+const playerTitleSchema = z.preprocess((value) => {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	return trimmed.length > 0
+		? trimmed.slice(0, MAX_PLAYER_TITLE_LENGTH)
+		: undefined;
+}, z.string().min(1).default(DEFAULT_PLAYER_TITLE));
+
 const guildSettingsSchema = z.object({
 	volume: z.number().transform(clampVolume).default(DEFAULT_VOLUME),
 	idleTimeoutMinutes: z
@@ -27,6 +37,7 @@ const guildSettingsSchema = z.object({
 		.transform(clampIdleTimeoutMinutes)
 		.default(DEFAULT_IDLE_TIMEOUT_MINUTES),
 	djRoleId: z.string().min(1).nullable().default(null),
+	playerTitle: playerTitleSchema,
 });
 
 const settingsFileSchema = z.record(z.string(), guildSettingsSchema);
@@ -76,6 +87,7 @@ function getOrDefaultGuildSettings(guildId: string): GuildSettings {
 			volume: DEFAULT_VOLUME,
 			idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
 			djRoleId: null,
+			playerTitle: DEFAULT_PLAYER_TITLE,
 		}
 	);
 }
@@ -125,4 +137,8 @@ export function setGuildDjRoleId(
 	};
 	saveSettings(settings);
 	return roleId;
+}
+
+export function getGuildPlayerTitle(guildId: string): string {
+	return getOrDefaultGuildSettings(guildId).playerTitle;
 }

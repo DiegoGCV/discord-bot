@@ -1,5 +1,8 @@
 {
   "476263300334878720": {
-    "volume": 100
+    "volume": 100,
+		"idleTimeoutMinutes": 1,
+		"djRoleId": null,
+		"playerTitle": "Tamamo Crocs Player"
   }
 }
