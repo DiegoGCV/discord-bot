@@ -85,7 +85,7 @@ _(Key runtime packages: `discord.js`, `@discordjs/voice`, `@discordjs/opus`, `@s
 
 ### 3. Configure `.env`
 
-Create a `.env` file in the project root (or copy `.env.example` if you keep one in the repo):
+Create a `.env` file in the project root (or copy `.env.example`):
 
 ```env
 DISCORD_TOKEN=your_bot_token_here
