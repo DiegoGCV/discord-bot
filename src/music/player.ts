@@ -12,17 +12,26 @@ import {
 	VoiceConnectionStatus,
 } from "@discordjs/voice";
 import type {
+	Message,
 	MessageCreateOptions,
+	MessageEditOptions,
 	SendableChannels,
 	VoiceBasedChannel,
 } from "discord.js";
 import { getGuildVolume, setGuildVolume } from "./settings.js";
 
 const IDLE_TIMEOUT_MS = 60_000; // 1 minute
+const PROGRESS_UPDATE_MS = 10_000; // 10 seconds (safe for Discord rate limits)
+
+type PlayerMenuPayload = MessageCreateOptions & MessageEditOptions;
 
 export interface Track {
 	title: string;
 	url: string;
+	artist: string;
+	duration: number | null; // seconds
+	thumbnail: string | null;
+	requestedBy: string;
 }
 
 interface GuildMusicState {
@@ -31,18 +40,20 @@ interface GuildMusicState {
 	queue: Track[];
 	currentTrack: Track | null;
 	textChannel: SendableChannels | null;
+	menuMessage: Message | null;
 	currentProcess: ChildProcess | null;
 	currentResource: AudioResource | null;
 	idleTimeout: ReturnType<typeof setTimeout> | null;
+	progressInterval: ReturnType<typeof setInterval> | null;
 	playing: boolean;
 }
 
 const musicStates = new Map<string, GuildMusicState>();
-let trackStartMenuBuilder: ((guildId: string) => MessageCreateOptions) | null =
+let trackStartMenuBuilder: ((guildId: string) => PlayerMenuPayload) | null =
 	null;
 
 export function setTrackStartMenuBuilder(
-	builder: (guildId: string) => MessageCreateOptions,
+	builder: (guildId: string) => PlayerMenuPayload,
 ): void {
 	trackStartMenuBuilder = builder;
 }
@@ -52,6 +63,41 @@ function clearIdleTimeout(state: GuildMusicState) {
 		clearTimeout(state.idleTimeout);
 		state.idleTimeout = null;
 	}
+}
+
+function clearProgressInterval(state: GuildMusicState) {
+	if (state.progressInterval) {
+		clearInterval(state.progressInterval);
+		state.progressInterval = null;
+	}
+}
+
+function updateMenuMessage(guildId: string, state: GuildMusicState) {
+	if (!state.menuMessage || !trackStartMenuBuilder) return;
+
+	state.menuMessage.edit(trackStartMenuBuilder(guildId)).catch(() => {
+		// Message was deleted or can't be edited anymore — stop updating it.
+		state.menuMessage = null;
+		clearProgressInterval(state);
+	});
+}
+
+export function setActiveMenuMessage(guildId: string, message: Message): void {
+	const state = musicStates.get(guildId);
+	if (!state) return;
+
+	state.menuMessage = message;
+	clearProgressInterval(state);
+
+	if (!state.playing || !trackStartMenuBuilder) return;
+
+	state.progressInterval = setInterval(() => {
+		if (musicStates.get(guildId) !== state || !state.playing) {
+			clearProgressInterval(state);
+			return;
+		}
+		updateMenuMessage(guildId, state);
+	}, PROGRESS_UPDATE_MS);
 }
 
 function killCurrentProcess(state: GuildMusicState) {
@@ -67,9 +113,11 @@ function destroyMusicState(guildId: string) {
 
 	musicStates.delete(guildId);
 	clearIdleTimeout(state);
+	clearProgressInterval(state);
 	state.queue.length = 0;
 	state.currentTrack = null;
 	state.currentResource = null;
+	state.menuMessage = null;
 	killCurrentProcess(state);
 	state.audioPlayer.stop(true);
 	if (state.connection.state.status !== VoiceConnectionStatus.Destroyed) {
@@ -77,7 +125,7 @@ function destroyMusicState(guildId: string) {
 	}
 }
 
-function resolveTrack(query: string): Promise<Track> {
+function resolveTrack(query: string): Promise<Omit<Track, "requestedBy">> {
 	const target = /^https?:\/\//i.test(query) ? query : `ytsearch1:${query}`;
 
 	return new Promise((resolve, reject) => {
@@ -89,9 +137,7 @@ function resolveTrack(query: string): Promise<Track> {
 				"--no-playlist",
 				"--no-warnings",
 				"--print",
-				"%(title)s",
-				"--print",
-				"%(webpage_url)s",
+				"%(.{title,webpage_url,artist,uploader,channel,duration,thumbnail})#j",
 				target,
 			],
 			{ stdio: ["ignore", "pipe", "pipe"] },
@@ -113,13 +159,41 @@ function resolveTrack(query: string): Promise<Track> {
 				return;
 			}
 
-			const [title, url] = stdout.trim().split(/\r?\n/);
-			if (!title || !url) {
-				reject(new Error("No track found for that query."));
-				return;
-			}
+			try {
+				const data = JSON.parse(stdout.trim()) as {
+					title?: string;
+					webpage_url?: string;
+					artist?: string | null;
+					uploader?: string | null;
+					channel?: string | null;
+					duration?: number | null;
+					thumbnail?: string | null;
+				};
 
-			resolve({ title, url });
+				if (!data.title || !data.webpage_url) {
+					reject(new Error("No track found for that query."));
+					return;
+				}
+
+				const thumbnail =
+					data.thumbnail && /^https?:\/\//i.test(data.thumbnail)
+						? data.thumbnail
+						: null;
+
+				resolve({
+					title: data.title,
+					url: data.webpage_url,
+					artist:
+						data.artist || data.uploader || data.channel || "Unknown artist",
+					duration:
+						typeof data.duration === "number" && data.duration > 0
+							? Math.round(data.duration)
+							: null,
+					thumbnail,
+				});
+			} catch {
+				reject(new Error("Failed to parse track metadata from yt-dlp."));
+			}
 		});
 	});
 }
@@ -129,6 +203,7 @@ async function playNext(guildId: string) {
 	if (!state) return;
 
 	clearIdleTimeout(state);
+	clearProgressInterval(state);
 	killCurrentProcess(state);
 
 	const track = state.queue.shift();
@@ -136,9 +211,14 @@ async function playNext(guildId: string) {
 		state.playing = false;
 		state.currentTrack = null;
 		state.currentResource = null;
+		updateMenuMessage(guildId, state);
 		state.idleTimeout = setTimeout(() => {
 			if (musicStates.get(guildId) === state && !state.playing) {
+				const oldMessage = state.menuMessage;
 				destroyMusicState(guildId);
+				if (oldMessage && trackStartMenuBuilder) {
+					oldMessage.edit(trackStartMenuBuilder(guildId)).catch(() => {});
+				}
 			}
 		}, IDLE_TIMEOUT_MS);
 		return;
@@ -198,10 +278,22 @@ async function playNext(guildId: string) {
 
 	const menu = trackStartMenuBuilder?.(guildId);
 	if (menu) {
-		state.textChannel?.send(menu).catch(console.error);
+		state.textChannel
+			?.send(menu)
+			.then((sent) => {
+				if (
+					musicStates.get(guildId) === state &&
+					state.currentTrack === track
+				) {
+					setActiveMenuMessage(guildId, sent);
+				}
+			})
+			.catch(console.error);
 	} else {
 		state.textChannel
-			?.send(`Now playing: **${track.title}**`)
+			?.send(
+				`Now playing: **${track.title}** (requested by **${track.requestedBy}**)`,
+			)
 			.catch(console.error);
 	}
 }
@@ -216,6 +308,7 @@ export function getQueueSnapshot(guildId: string) {
 		connected: Boolean(state),
 		playing: Boolean(state?.playing),
 		currentTrack: state?.currentTrack ?? null,
+		elapsedMs: state?.currentResource?.playbackDuration ?? 0,
 		queue: state ? [...state.queue] : [],
 		volume: getGuildVolume(guildId),
 	};
@@ -225,8 +318,10 @@ export async function enqueueTrack(
 	voiceChannel: VoiceBasedChannel,
 	textChannel: SendableChannels | null,
 	query: string,
+	requestedBy = "Unknown",
 ): Promise<{ track: Track; position: number; startedNow: boolean }> {
-	const track = await resolveTrack(query);
+	const resolved = await resolveTrack(query);
+	const track: Track = { ...resolved, requestedBy };
 	const guildId = voiceChannel.guild.id;
 
 	let state = musicStates.get(guildId);
@@ -246,9 +341,11 @@ export async function enqueueTrack(
 			queue: [],
 			currentTrack: null,
 			textChannel,
+			menuMessage: null,
 			currentProcess: null,
 			currentResource: null,
 			idleTimeout: null,
+			progressInterval: null,
 			playing: false,
 		};
 

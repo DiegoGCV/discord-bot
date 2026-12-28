@@ -8,6 +8,7 @@ import { buildPlayerMenu } from "../music/menu.js";
 import {
 	enqueueTrack,
 	getMusicState,
+	setActiveMenuMessage,
 	setVolume,
 	skipTrack,
 	stopPlayback,
@@ -73,6 +74,10 @@ const play: Command = {
 		}
 
 		const query = interaction.options.getString("query", true);
+		const requestedBy =
+			member instanceof GuildMember
+				? member.displayName
+				: interaction.user.displayName;
 		await interaction.deferReply();
 
 		try {
@@ -83,6 +88,7 @@ const play: Command = {
 				voiceChannel,
 				textChannel,
 				query,
+				requestedBy,
 			);
 
 			await interaction.followUp(
@@ -195,7 +201,13 @@ const menu: Command = {
 
 	async execute(interaction) {
 		if (!interaction.guild) return;
-		await interaction.reply(buildPlayerMenu(interaction.guild.id));
+		const response = await interaction.reply({
+			...buildPlayerMenu(interaction.guild.id),
+			withResponse: true,
+		});
+		if (response.resource?.message) {
+			setActiveMenuMessage(interaction.guild.id, response.resource.message);
+		}
 	},
 };
 
