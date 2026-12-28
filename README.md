@@ -2,13 +2,13 @@
 
 A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 
-It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with playlists, pause/resume, loop, history, a live-updating progress bar, song metadata, requester tracking, and a spinning custom icon, supports real-time persistent volume control, and organizes slash commands by category.
+It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with playlists, pause/resume, loop, history, a live-updating progress bar, song metadata, requester tracking, and a spinning custom icon, supports persistent per-server settings (volume, idle timeout, DJ-only mode), and organizes slash commands by category.
 
 ## Features
 
 - Modular command structure grouped by category (`audio`, `misc`)
 - Shared command registry used by both the bot and the deploy script
-- Slash commands: `/ping`, `/gif`, `/play`, `/playlist`, `/pause`, `/resume`, `/previous`, `/skip`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/volume`, `/menu`
+- Slash commands: `/ping`, `/gif`, `/play`, `/playlist`, `/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/volume`, `/timeout`, `/dj`, `/menu`
 - **Interactive Components V2 music player menu** (sent automatically whenever a song starts or advances, available anytime via `/menu`, and **deletes the previous menu message** so chat stays clean):
   - **Rich track details** fetched from `yt-dlp` (**artist/channel**, **duration**, and **thumbnail** artwork)
   - **Requester tracking** showing who queued each song in the player menu, queue view, and plain-text fallback
@@ -30,16 +30,18 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
   - Automatically skips deleted/private/unavailable entries and reports how many were skipped
   - Rejects endless YouTube Mix/Radio URLs (`list=RD...`) and non-playlist links with clear messages
   - Refreshes any missing track metadata (`artist`, `duration`, `thumbnail`) right before playback
-- **Queue management:** `/shuffle`, `/remove <position>`, and `/clear` (all keep the active menu card in sync)
+- **Queue management:** `/jump <position>`, `/shuffle`, `/remove <position>`, and `/clear` (all keep the active menu card in sync)
 - **Custom spinning title icon** generated from `assets/icon.png` and uploaded as an animated Application Emoji
 - YouTube playback from both **URLs** and **search queries**
 - Per-server song queue with automatic track advancement
-- **1-minute idle & empty-channel timeouts**: stays connected in voice for 60 seconds after the queue ends or when everyone leaves the voice channel (canceled automatically if another song plays or someone rejoins)
-- **Persistent volume (`0–200%`)**: saved per server in `data/settings.json` across restarts
-- Random GIF search powered by **GIPHY**
+- **Configurable idle & empty-channel timeouts** (`/timeout [minutes]`): stays connected in voice for `1–60` minutes (default `1`) after the queue ends or when everyone leaves the voice channel (canceled automatically if another song plays or someone rejoins)
+- **Per-server DJ-only mode** (`/dj`): restricts playback controls to a chosen role while keeping song requests open to everyone
+- **Persistent per-server settings** saved in `data/settings.json` (volume, idle timeout, DJ role) and validated with `zod`
+- **Stream-error notifications**: notifies the text channel if a track fails to stream via `yt-dlp` before advancing
+- **Graceful shutdown** (`SIGINT` / `SIGTERM`): cleans up voice connections, timers, and running `yt-dlp` processes on exit
+- Random GIF search powered by **GIPHY** (with a 10-second request timeout)
 - Native Opus audio transcoding via `@discordjs/opus` for low CPU usage
-- Runtime environment/settings validation with `zod` and structured logging with `pino`
-- Clean `yt-dlp` process and voice connection cleanup
+- Unified environment validation (`src/env.ts` with `zod`) and structured logging (`src/logger.ts` with `pino`)
 - Credentials and API keys stored via `.env` using `dotenv`
 
 ## Prerequisites
@@ -109,7 +111,7 @@ LOG_LEVEL=info
 ```
 
 - `GUILD_ID` is optional: if set, `npm run deploy-commands` registers commands to that server for instant updates; if omitted, it registers them globally.
-- `GIPHY_API_KEY` is required for `/gif` and **validated at startup** by `src/env.ts` (change it to `optionalNonEmpty` there if you want to run without `/gif`).
+- `GIPHY_API_KEY` is required for `/gif` to return results (if optional in `src/env.ts`, `/gif` replies ephemerally when it is unset).
 - `NODE_ENV` is optional (defaults to `development`; accepts `development`, `production`, `test`).
 - `LOG_LEVEL` is optional (defaults to `info`; accepts `fatal`, `error`, `warn`, `info`, `debug`, `trace`).
 
@@ -173,27 +175,82 @@ npm run build      # type-check & compile with TypeScript
 
 ## Commands
 
-| Command                    | Category | Description                                                                                 |
-| -------------------------- | -------- | ------------------------------------------------------------------------------------------- |
-| `/ping`                    | Misc     | Replies with `Pong!`                                                                        |
-| `/gif <query>`             | Misc     | Sends a random GIF from GIPHY matching your search term                                     |
-| `/play <query>`            | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)         |
-| `/playlist <url> [shuffle]` | Audio   | Queues up to 50 songs from a playlist URL, with an optional shuffle toggle                  |
-| `/pause`                   | Audio    | Pauses the current song                                                                     |
-| `/resume`                  | Audio    | Resumes paused playback                                                                     |
-| `/previous`                | Audio    | Plays the previous song from history (last 10 tracks)                                       |
-| `/skip`                    | Audio    | Skips the current song (bypasses `Track` loop; starts the idle timer if nothing remains)    |
-| `/stop`                    | Audio    | Stops playback, clears the queue, and disconnects from voice immediately                    |
-| `/loop <mode>`             | Audio    | Sets repeat mode: `Off`, `Track`, or `Queue`                                                |
-| `/shuffle`                 | Audio    | Shuffles the upcoming songs in the queue                                                    |
-| `/remove <position>`       | Audio    | Removes a song from the queue by its position number (from the Queue list, starting at `1`) |
-| `/clear`                   | Audio    | Clears all upcoming songs without stopping the current song                                 |
-| `/volume [level]`          | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts                  |
-| `/menu`                    | Audio    | Opens the interactive music player menu (replaces the previous active menu message)         |
+| Command                     | Category | Description                                                                                 |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `/ping`                     | Misc     | Replies with `Pong!`                                                                        |
+| `/gif <query>`              | Misc     | Sends a random GIF from GIPHY matching your search term                                     |
+| `/play <query>`             | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)         |
+| `/playlist <url> [shuffle]` | Audio    | Queues up to 50 songs from a playlist URL, with an optional shuffle toggle                  |
+| `/pause`                    | Audio    | Pauses the current song                                                                     |
+| `/resume`                   | Audio    | Resumes paused playback                                                                     |
+| `/previous`                 | Audio    | Plays the previous song from history (last 10 tracks)                                       |
+| `/skip`                     | Audio    | Skips the current song (bypasses `Track` loop; starts the idle timer if nothing remains)    |
+| `/jump <position>`          | Audio    | Skips straight to a specific song in the queue (starting at `1`)                            |
+| `/stop`                     | Audio    | Stops playback, clears the queue, and disconnects from voice immediately                    |
+| `/loop <mode>`              | Audio    | Sets repeat mode: `Off`, `Track`, or `Queue`                                                |
+| `/shuffle`                  | Audio    | Shuffles the upcoming songs in the queue                                                    |
+| `/remove <position>`        | Audio    | Removes a song from the queue by its position number (from the Queue list, starting at `1`) |
+| `/clear`                    | Audio    | Clears all upcoming songs without stopping the current song                                 |
+| `/volume [level]`           | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts                  |
+| `/timeout [minutes]`        | Audio    | _(Manage Server)_ Shows or sets the idle/empty-channel disconnect timer (`1–60` minutes)    |
+| `/dj set <role>`            | Audio    | _(Manage Server)_ Restricts playback controls to members with the given DJ role             |
+| `/dj off`                   | Audio    | _(Manage Server)_ Disables DJ-only mode so anyone in voice can control playback             |
+| `/dj status`                | Audio    | _(Manage Server)_ Shows whether DJ-only mode is enabled and which role is set               |
+| `/menu`                     | Audio    | Opens the interactive music player menu (replaces the previous active menu message)         |
 
-> Playback, loop, and queue commands (`/pause`, `/resume`, `/previous`, `/skip`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, and `/volume` while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
+> Playback, loop, and queue commands (`/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, and `/volume` while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
 >
 > Only the **latest active menu message** per server updates its progress bar automatically to stay safely within Discord's rate limits.
+
+## DJ-Only Mode (`/dj`) & `data/settings.json`
+
+By default, DJ-only mode is **disabled**, so anyone in the voice channel can control playback.
+
+### Using `/dj`
+
+All `/dj` subcommands require the **`Manage Server`** permission:
+
+- **Enable:** `/dj set role:@DJ` — restricts playback controls to the selected role.
+- **Check:** `/dj status` — displays the currently configured DJ role (or confirms it is disabled).
+- **Disable:** `/dj off` — lets anyone in the voice channel control playback again.
+
+### Who can bypass DJ-only mode
+
+Even when DJ-only mode is enabled, these users keep full control so nobody gets stuck:
+
+1. Members with the configured **DJ role**
+2. Members with **`Manage Server`** or **`Administrator`** permission
+3. Anyone listening **alone** with the bot in the voice channel (1 human listener)
+
+### Restricted vs. open actions
+
+- **Restricted (DJ / Admin / solo listener):** `/pause`, `/resume`, `/previous`, `/skip`, `/jump`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, setting `/volume <level>`, and the matching menu buttons (`Previous`, `Pause/Resume`, `Skip`, `Stop`, `Loop`, `Volume`)
+- **Open to everyone:** `/play`, `/playlist`, viewing `/volume`, `/menu`, and the `Play`, `Playlist`, `Queue` buttons
+
+### How it's stored in `data/settings.json`
+
+All per-server settings live in `data/settings.json` (auto-created at runtime and gitignored), keyed by Discord **server (guild) ID**:
+
+```json
+{
+	"123456789012345678": {
+		"volume": 100,
+		"idleTimeoutMinutes": 5,
+		"djRoleId": "987654321098765432"
+	},
+	"234567890123456789": {
+		"volume": 75,
+		"idleTimeoutMinutes": 1,
+		"djRoleId": null
+	}
+}
+```
+
+- **`volume`** (`0–200`, default `100`): saved playback volume percentage.
+- **`idleTimeoutMinutes`** (`1–60`, default `1`): minutes to wait before disconnecting when the queue finishes or the voice channel becomes empty.
+- **`djRoleId`** (`string | null`, default `null`): Discord role ID for DJ-only mode, or `null` when disabled.
+- **Backwards compatible:** Older `settings.json` entries containing only `{ "volume": 80 }` load cleanly and automatically fill in the default values via Zod.
+- **Editing manually:** Enable **Developer Mode** in Discord (`Settings → Advanced`), right-click the role → **Copy Role ID**, paste it as `djRoleId`, and **restart the bot** (settings are loaded into memory on startup).
 
 ## Adding New Commands
 
@@ -211,22 +268,22 @@ discord-bot/
 │   └── icon.png             # Custom 128×128 PNG used for the spinning player icon
 ├── data/                    # Auto-created at runtime (gitignored)
 │   ├── music-spin.gif       # Generated spinning GIF uploaded as an Application Emoji
-│   └── settings.json        # Saved per-server settings (volume)
+│   └── settings.json        # Saved per-server settings (volume, idleTimeoutMinutes, djRoleId)
 ├── src/
 │   ├── commands/
 │   │   ├── index.ts         # Combines and exports all command categories
-│   │   ├── audio.ts         # /play, /playlist, /pause, /resume, /previous, /skip, /stop, /loop, /shuffle, /remove, /clear, /volume, /menu
+│   │   ├── audio.ts         # /play, /playlist, /pause, /resume, /previous, /skip, /jump, /stop, /loop, /shuffle, /remove, /clear, /volume, /timeout, /dj, /menu
 │   │   └── misc.ts          # /ping, /gif (GIPHY)
 │   ├── music/
 │   │   ├── icon.ts          # Generates and uploads the spinning Application Emoji
-│   │   ├── menu.ts          # Components V2 player card, Prev/Now/Next timeline, queue embed, and button/modal handlers
-│   │   ├── player.ts        # Voice connection, queue, history, playlists, pause/loop, metadata/streaming, progress timer, idle & empty-channel timeouts, volume
-│   │   └── settings.ts      # Persists and Zod-validates per-server settings (volume) in data/settings.json
+│   │   ├── menu.ts          # Components V2 player card, Prev/Now/Next timeline, queue embed, DJ checks, and button/modal handlers
+│   │   ├── player.ts        # Voice connection, queue, history, playlists, pause/loop/jump, DJ check, metadata/streaming, error notices, progress timer, idle & empty-channel timeouts, shutdown
+│   │   └── settings.ts      # Persists and Zod-validates per-server settings in data/settings.json
 │   ├── env.ts               # Zod validation for environment variables
 │   ├── logger.ts            # Pino structured logger helper
 │   ├── types.ts             # Shared Command interface
 │   ├── deploy-commands.ts   # Registers slash commands from commands/index.ts
-│   └── index.ts             # Bot entry point, voice state listener, and interaction router
+│   └── index.ts             # Bot entry point, voice state listener, interaction router, graceful shutdown
 ├── .env                     # Bot credentials & API keys (gitignored)
 ├── .env.example             # Optional template of required environment variables
 ├── .gitignore
@@ -246,11 +303,12 @@ discord-bot/
 - **YouTube track or playlist fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
 - **Playlist link rejected:** `/playlist` only accepts regular playlist URLs (not single-video links or endless YouTube Mix/Radio links containing `list=RD...`). Use `/play` for single songs.
 - **Progress bar stops updating:** Updates pause automatically while playback is paused, only track the latest active menu message (running `/menu` replaces the previous menu), and stop if that message is deleted.
-- **Bot leaves voice unexpectedly:** The bot disconnects automatically 1 minute after the queue finishes **or** 1 minute after all human listeners leave the voice channel.
+- **Bot leaves voice unexpectedly:** The bot disconnects automatically after the server's configured `/timeout` (default `1 minute`) when the queue finishes **or** when all human listeners leave the voice channel.
+- **DJ-only mode blocks someone unexpectedly:** Check `/dj status` to confirm the role set. Remember `Manage Server` / `Administrator` members and solo listeners (alone with the bot) bypass it automatically. If you edited `data/settings.json` by hand, restart the bot to reload it.
 - **Volume change fails or produces no sound:** Confirm `@discordjs/opus` and `ffmpeg-static` are installed (`npm install @discordjs/opus ffmpeg-static`). If prebuilt binaries aren't available for your platform/Node version, fall back to `opusscript`.
 - **Knip warnings or schema trust error:** Keep `@discordjs/opus` and `@snazzah/davey` under `ignoreDependencies` (`@discordjs/voice` loads them dynamically) and `"yt-dlp"` under `ignoreBinaries` (system CLI tool). Use `"$schema": "./node_modules/knip/schema.json"` in `knip.json` to avoid VS Code untrusted-domain warnings.
 - **`npm audit` reports `tar` vulnerabilities:** These come from the install-time chain `@discordjs/voice → prism-media → @discordjs/opus → @discordjs/node-pre-gyp → tar`, which only runs during `npm install` to unpack prebuilt binaries—never at runtime. They are safe to ignore until upstream updates; **do not** run `npm audit fix --force`.
-- **Spinning icon not appearing:** Check the `[ICON]` lines in your terminal on startup. Ensure `assets/icon.png` is a valid **128×128** PNG (not in `src/assets/` and not named `icon.png.png`). If `data/music-spin.gif` exceeds 256 KB, try a simpler PNG. If a broken GIF was created earlier, delete `data/music-spin.gif` and any broken `music_spin` emoji in the Developer Portal, then restart.
+- **Spinning icon not appearing:** Check the logger output in your terminal on startup. Ensure `assets/icon.png` is a valid **128×128** PNG (not in `src/assets/` and not named `icon.png.png`). If `data/music-spin.gif` exceeds 256 KB, try a simpler PNG. If a broken GIF was created earlier, delete `data/music-spin.gif` and any broken `music_spin` emoji in the Developer Portal, then restart.
 - **`/gif` says key missing or fails:** Confirm `GIPHY_API_KEY` is set in `.env` and that you haven't hit GIPHY's free beta rate limit (100 req/hr).
 
 ## Attribution

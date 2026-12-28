@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { Client } from "discord.js";
 import ffmpegStatic from "ffmpeg-static";
+import { logger } from "../logger.js";
 
 const PNG_PATH = resolve(process.cwd(), "assets", "icon.png");
 const GIF_PATH = resolve(process.cwd(), "data", "music-spin.gif");
@@ -89,35 +90,37 @@ function generateSpinningGif(
 
 export async function initMusicIcon(client: Client<true>): Promise<void> {
 	try {
-		console.log(`[ICON] Checking emoji "${EMOJI_NAME}"...`);
+		logger.info({ name: EMOJI_NAME }, "Checking music icon emoji");
 		const emojis = await client.application.emojis.fetch();
 		const existing = emojis.find((emoji) => emoji.name === EMOJI_NAME);
 
 		if (existing) {
 			musicIcon = existing.toString();
-			console.log(`[ICON] Loaded existing emoji: ${musicIcon}`);
+			logger.info({ emoji: musicIcon }, "Loaded existing music icon emoji");
 			return;
 		}
 
 		if (!existsSync(PNG_PATH)) {
-			console.error(`[ICON] PNG not found at: ${PNG_PATH}`);
+			logger.warn({ path: PNG_PATH }, "Music icon PNG not found");
 			return;
 		}
 
-		console.log(`[ICON] Generating spinning GIF from: ${PNG_PATH}`);
+		logger.info({ path: PNG_PATH }, "Generating spinning GIF for music icon");
 		await generateSpinningGif(PNG_PATH, GIF_PATH);
 
 		const size = statSync(GIF_PATH).size;
-		console.log(`[ICON] Generated GIF (${Math.round(size / 1024)} KB)`);
+		const sizeKb = Math.round(size / 1024);
+		logger.info({ sizeKb }, "Generated spinning music icon GIF");
 
 		if (size === 0) {
-			console.error("[ICON] Generated GIF is empty.");
+			logger.error("Generated music icon GIF is empty");
 			return;
 		}
 
 		if (size > MAX_EMOJI_BYTES) {
-			console.error(
-				`[ICON] GIF is too large (${Math.round(size / 1024)} KB > 256 KB). Try a simpler PNG.`,
+			logger.error(
+				{ sizeKb, limitKb: MAX_EMOJI_BYTES / 1024 },
+				"Generated music icon GIF exceeds Discord emoji size limit — try a simpler PNG",
 			);
 			return;
 		}
@@ -128,9 +131,9 @@ export async function initMusicIcon(client: Client<true>): Promise<void> {
 		});
 
 		musicIcon = created.toString();
-		console.log(`[ICON] Uploaded emoji: ${musicIcon}`);
+		logger.info({ emoji: musicIcon }, "Uploaded music icon emoji");
 	} catch (error) {
-		console.error("[ICON] Failed to initialize spinning music icon:", error);
+		logger.error({ err: error }, "Failed to initialize spinning music icon");
 	}
 }
 

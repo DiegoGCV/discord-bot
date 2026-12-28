@@ -26,6 +26,7 @@ import {
 	enqueueTrack,
 	getMusicState,
 	getQueueSnapshot,
+	hasDjPermission,
 	MAX_PLAYLIST_TRACKS,
 	previousTrack,
 	setVolume,
@@ -35,7 +36,11 @@ import {
 	togglePause,
 	UserFacingError,
 } from "./player.js";
-import { getGuildVolume } from "./settings.js";
+import {
+	getGuildDjRoleId,
+	getGuildIdleTimeoutMinutes,
+	getGuildVolume,
+} from "./settings.js";
 
 const ID = {
 	previous: "music:previous",
@@ -51,6 +56,10 @@ const ID = {
 	playlistModal: "music:modal:playlist",
 	volumeModal: "music:modal:volume",
 } as const;
+
+function formatMinutes(minutes: number): string {
+	return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
 
 function formatTime(totalSeconds: number): string {
 	const safe = Math.max(0, Math.floor(totalSeconds));
@@ -97,6 +106,7 @@ export function buildPlayerMenu(guildId: string) {
 	const snapshot = getQueueSnapshot(guildId);
 	const icon = getMusicIcon();
 	const header = icon ? `${icon} Music Player` : "Music Player";
+	const timeoutLabel = formatMinutes(snapshot.idleTimeoutMinutes);
 
 	const accentColor = snapshot.paused
 		? 0xfee75c
@@ -158,7 +168,7 @@ export function buildPlayerMenu(guildId: string) {
 		);
 	} else {
 		const statusText = snapshot.connected
-			? "Idle — leaving voice in 1 minute if nothing else is played."
+			? `Idle — leaving voice in ${timeoutLabel} if nothing else is played.`
 			: "Nothing is playing right now. Press **Play** to start!";
 
 		container.addTextDisplayComponents(
@@ -173,7 +183,7 @@ export function buildPlayerMenu(guildId: string) {
 	if (snapshot.emptyChannel) {
 		container.addTextDisplayComponents(
 			new TextDisplayBuilder().setContent(
-				"-# Everyone left voice — disconnecting in 1 minute.",
+				`-# Everyone left voice — disconnecting in ${timeoutLabel}.`,
 			),
 		);
 	}
@@ -320,27 +330,47 @@ function getMemberVoiceChannel(
 	return member instanceof GuildMember ? member.voice.channel : null;
 }
 
-async function ensureSameVoiceChannel(
+async function ensureDjPermission(
+	interaction: ButtonInteraction | ModalSubmitInteraction,
+): Promise<boolean> {
+	if (!interaction.guild) return false;
+	const member = interaction.member;
+	if (!(member instanceof GuildMember)) return false;
+
+	if (hasDjPermission(member, interaction.guild.id)) return true;
+
+	const roleId = getGuildDjRoleId(interaction.guild.id);
+	await interaction.reply({
+		content: roleId
+			? `Only members with <@&${roleId}> (or Server Managers) can use this control.`
+			: "You don't have permission to use this control.",
+		allowedMentions: { parse: [] },
+		flags: MessageFlags.Ephemeral,
+	});
+	return false;
+}
+
+async function ensureControlAccess(
 	interaction: ButtonInteraction | ModalSubmitInteraction,
 ): Promise<boolean> {
 	if (!interaction.guild) return false;
 
 	const state = getMusicState(interaction.guild.id);
-	if (!state) return true;
-
-	const voiceChannel = getMemberVoiceChannel(interaction);
-	if (
-		!voiceChannel ||
-		voiceChannel.id !== state.connection.joinConfig.channelId
-	) {
-		await interaction.reply({
-			content: "You need to be in the same voice channel as the bot!",
-			flags: MessageFlags.Ephemeral,
-		});
-		return false;
+	if (state) {
+		const voiceChannel = getMemberVoiceChannel(interaction);
+		if (
+			!voiceChannel ||
+			voiceChannel.id !== state.connection.joinConfig.channelId
+		) {
+			await interaction.reply({
+				content: "You need to be in the same voice channel as the bot!",
+				flags: MessageFlags.Ephemeral,
+			});
+			return false;
+		}
 	}
 
-	return true;
+	return ensureDjPermission(interaction);
 }
 
 async function handleButton(interaction: ButtonInteraction) {
@@ -404,10 +434,9 @@ async function handleButton(interaction: ButtonInteraction) {
 	}
 
 	if (interaction.customId === ID.volume) {
-		if (
-			getMusicState(guildId)?.playing &&
-			!(await ensureSameVoiceChannel(interaction))
-		) {
+		if (getMusicState(guildId)?.playing) {
+			if (!(await ensureControlAccess(interaction))) return;
+		} else if (!(await ensureDjPermission(interaction))) {
 			return;
 		}
 
@@ -442,7 +471,7 @@ async function handleButton(interaction: ButtonInteraction) {
 	}
 
 	if (interaction.customId === ID.previous) {
-		if (!(await ensureSameVoiceChannel(interaction))) return;
+		if (!(await ensureControlAccess(interaction))) return;
 
 		if (!previousTrack(guildId)) {
 			await interaction.reply({
@@ -457,7 +486,7 @@ async function handleButton(interaction: ButtonInteraction) {
 	}
 
 	if (interaction.customId === ID.pause) {
-		if (!(await ensureSameVoiceChannel(interaction))) return;
+		if (!(await ensureControlAccess(interaction))) return;
 
 		const paused = togglePause(guildId);
 		if (paused === null) {
@@ -473,7 +502,7 @@ async function handleButton(interaction: ButtonInteraction) {
 	}
 
 	if (interaction.customId === ID.loop) {
-		if (!(await ensureSameVoiceChannel(interaction))) return;
+		if (!(await ensureControlAccess(interaction))) return;
 
 		const mode = cycleLoopMode(guildId);
 		if (!mode) {
@@ -489,7 +518,7 @@ async function handleButton(interaction: ButtonInteraction) {
 	}
 
 	if (interaction.customId === ID.skip) {
-		if (!(await ensureSameVoiceChannel(interaction))) return;
+		if (!(await ensureControlAccess(interaction))) return;
 
 		const result = skipTrack(guildId);
 		if (!result) {
@@ -500,18 +529,19 @@ async function handleButton(interaction: ButtonInteraction) {
 			return;
 		}
 
+		const timeoutLabel = formatMinutes(getGuildIdleTimeoutMinutes(guildId));
 		await interaction.update(buildPlayerMenu(guildId));
 		await interaction.followUp({
 			content: result.hasNext
 				? "Skipped! Playing the next song..."
-				: "Skipped! Leaving voice in 1 minute if nothing else is played.",
+				: `Skipped! Leaving voice in ${timeoutLabel} if nothing else is played.`,
 			flags: MessageFlags.Ephemeral,
 		});
 		return;
 	}
 
 	if (interaction.customId === ID.stop) {
-		if (!(await ensureSameVoiceChannel(interaction))) return;
+		if (!(await ensureControlAccess(interaction))) return;
 
 		stopPlayback(guildId);
 		await interaction.update(buildPlayerMenu(guildId));
@@ -638,10 +668,9 @@ async function handleModal(interaction: ModalSubmitInteraction) {
 	}
 
 	if (interaction.customId === ID.volumeModal) {
-		if (
-			getMusicState(guildId)?.playing &&
-			!(await ensureSameVoiceChannel(interaction))
-		) {
+		if (getMusicState(guildId)?.playing) {
+			if (!(await ensureControlAccess(interaction))) return;
+		} else if (!(await ensureDjPermission(interaction))) {
 			return;
 		}
 

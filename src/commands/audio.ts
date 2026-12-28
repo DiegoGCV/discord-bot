@@ -2,6 +2,7 @@ import {
 	type ChatInputCommandInteraction,
 	GuildMember,
 	MessageFlags,
+	PermissionFlagsBits,
 	SlashCommandBuilder,
 } from "discord.js";
 import { logger } from "../logger.js";
@@ -11,6 +12,8 @@ import {
 	enqueuePlaylist,
 	enqueueTrack,
 	getMusicState,
+	hasDjPermission,
+	jumpToTrack,
 	type LoopMode,
 	MAX_PLAYLIST_TRACKS,
 	previousTrack,
@@ -24,8 +27,38 @@ import {
 	stopPlayback,
 	UserFacingError,
 } from "../music/player.js";
-import { getGuildVolume } from "../music/settings.js";
+import {
+	getGuildDjRoleId,
+	getGuildIdleTimeoutMinutes,
+	getGuildVolume,
+	setGuildDjRoleId,
+	setGuildIdleTimeoutMinutes,
+} from "../music/settings.js";
 import type { Command } from "../types.js";
+
+function formatMinutes(minutes: number): string {
+	return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+async function ensureDjRole(
+	interaction: ChatInputCommandInteraction,
+): Promise<boolean> {
+	if (!interaction.guild) return false;
+	const member = interaction.member;
+	if (!(member instanceof GuildMember)) return false;
+
+	if (hasDjPermission(member, interaction.guild.id)) return true;
+
+	const roleId = getGuildDjRoleId(interaction.guild.id);
+	await interaction.reply({
+		content: roleId
+			? `Only members with <@&${roleId}> (or Server Managers) can use this command.`
+			: "You don't have permission to use this command.",
+		allowedMentions: { parse: [] },
+		flags: MessageFlags.Ephemeral,
+	});
+	return false;
+}
 
 async function getVerifiedGuildId(
 	interaction: ChatInputCommandInteraction,
@@ -54,6 +87,8 @@ async function getVerifiedGuildId(
 		});
 		return null;
 	}
+
+	if (!(await ensureDjRole(interaction))) return null;
 
 	return interaction.guild.id;
 }
@@ -297,11 +332,43 @@ const skip: Command = {
 			return;
 		}
 
+		const timeoutLabel = formatMinutes(getGuildIdleTimeoutMinutes(guildId));
 		await interaction.reply(
 			result.hasNext
 				? "Skipped! Playing the next song..."
-				: "Skipped! Leaving voice in 1 minute if nothing else is played.",
+				: `Skipped! Leaving voice in ${timeoutLabel} if nothing else is played.`,
 		);
+	},
+};
+
+const jump: Command = {
+	data: new SlashCommandBuilder()
+		.setName("jump")
+		.setDescription("Skips straight to a specific song in the queue")
+		.addIntegerOption((option) =>
+			option
+				.setName("position")
+				.setDescription("Position number from the Queue list (starting at 1)")
+				.setMinValue(1)
+				.setRequired(true),
+		),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const position = interaction.options.getInteger("position", true);
+		const target = jumpToTrack(guildId, position);
+
+		if (!target) {
+			await interaction.reply({
+				content: `Invalid position **#${position}**. Check the Queue list for valid numbers.`,
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.reply(`Jumping to **#${position}: ${target.title}**...`);
 	},
 };
 
@@ -473,8 +540,106 @@ const volume: Command = {
 			}
 		}
 
+		if (!(await ensureDjRole(interaction))) return;
+
 		const saved = setVolume(guildId, level);
 		await interaction.reply(`Volume set to **${saved}%** (saved).`);
+	},
+};
+
+const timeout: Command = {
+	data: new SlashCommandBuilder()
+		.setName("timeout")
+		.setDescription(
+			"Shows or sets the idle/empty-channel disconnect timer (saved across restarts)",
+		)
+		.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+		.addIntegerOption((option) =>
+			option
+				.setName("minutes")
+				.setDescription("Minutes before leaving voice (1–60)")
+				.setMinValue(1)
+				.setMaxValue(60)
+				.setRequired(false),
+		),
+
+	async execute(interaction) {
+		if (!interaction.guild) return;
+
+		const guildId = interaction.guild.id;
+		const minutes = interaction.options.getInteger("minutes");
+
+		if (minutes === null) {
+			const current = formatMinutes(getGuildIdleTimeoutMinutes(guildId));
+			await interaction.reply(
+				`Current idle & empty-channel timeout: **${current}**.`,
+			);
+			return;
+		}
+
+		const saved = setGuildIdleTimeoutMinutes(guildId, minutes);
+		await interaction.reply(
+			`Idle & empty-channel timeout set to **${formatMinutes(saved)}** (saved).`,
+		);
+	},
+};
+
+const dj: Command = {
+	data: new SlashCommandBuilder()
+		.setName("dj")
+		.setDescription("Configures DJ-only mode for music controls")
+		.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+		.addSubcommand((sub) =>
+			sub
+				.setName("set")
+				.setDescription("Restrict playback controls to a DJ role")
+				.addRoleOption((option) =>
+					option
+						.setName("role")
+						.setDescription("Role allowed to control playback")
+						.setRequired(true),
+				),
+		)
+		.addSubcommand((sub) =>
+			sub
+				.setName("off")
+				.setDescription("Disable DJ-only mode (anyone in voice can control)"),
+		)
+		.addSubcommand((sub) =>
+			sub.setName("status").setDescription("Show the current DJ-only setting"),
+		),
+
+	async execute(interaction) {
+		if (!interaction.guild) return;
+
+		const guildId = interaction.guild.id;
+		const subcommand = interaction.options.getSubcommand(true);
+
+		if (subcommand === "set") {
+			const role = interaction.options.getRole("role", true);
+			setGuildDjRoleId(guildId, role.id);
+			await interaction.reply({
+				content: `DJ-only mode enabled for <@&${role.id}> (Server Managers and solo listeners keep access).`,
+				allowedMentions: { parse: [] },
+			});
+			return;
+		}
+
+		if (subcommand === "off") {
+			setGuildDjRoleId(guildId, null);
+			await interaction.reply(
+				"DJ-only mode disabled. Anyone in the voice channel can control playback.",
+			);
+			return;
+		}
+
+		const roleId = getGuildDjRoleId(guildId);
+		await interaction.reply({
+			content: roleId
+				? `DJ-only mode is **enabled** for <@&${roleId}>.`
+				: "DJ-only mode is **disabled**.",
+			allowedMentions: { parse: [] },
+		});
 	},
 };
 
@@ -502,11 +667,14 @@ export const audioCommands: Command[] = [
 	resume,
 	previous,
 	skip,
+	jump,
 	stop,
 	loop,
 	shuffle,
 	remove,
 	clear,
 	volume,
+	timeout,
+	dj,
 	menu,
 ];

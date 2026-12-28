@@ -1,4 +1,6 @@
 import { MessageFlags, SlashCommandBuilder } from "discord.js";
+import { env } from "../env.js";
+import { logger } from "../logger.js";
 import type { Command } from "../types.js";
 
 interface GiphyRandomResponse {
@@ -33,7 +35,7 @@ const gif: Command = {
 		),
 
 	async execute(interaction) {
-		const apiKey = process.env.GIPHY_API_KEY;
+		const apiKey = env.GIPHY_API_KEY;
 		if (!apiKey) {
 			await interaction.reply({
 				content: "GIPHY_API_KEY is not configured in .env.",
@@ -54,6 +56,7 @@ const gif: Command = {
 
 			const response = await fetch(
 				`https://api.giphy.com/v1/gifs/random?${params}`,
+				{ signal: AbortSignal.timeout(10_000) },
 			);
 			if (!response.ok) {
 				throw new Error(`GIPHY API returned ${response.status}`);
@@ -69,7 +72,7 @@ const gif: Command = {
 
 			await interaction.followUp(gifUrl);
 		} catch (error) {
-			console.error("[GIF] Failed to fetch GIF:", error);
+			logger.error({ err: error, query }, "Failed to fetch GIF");
 			await interaction.followUp("Could not fetch a GIF right now.");
 		}
 	},

@@ -13,6 +13,7 @@ import { buildPlayerMenu, handlePlayerComponent } from "./music/menu.js";
 import {
 	handleVoiceStateUpdate,
 	setTrackStartMenuBuilder,
+	shutdownAllPlayback,
 } from "./music/player.js";
 import type { Command } from "./types.js";
 
@@ -98,5 +99,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
 		}
 	}
 });
+
+let shuttingDown = false;
+
+function shutdown(signal: string) {
+	if (shuttingDown) return;
+	shuttingDown = true;
+
+	logger.info({ signal }, "Shutting down gracefully");
+	shutdownAllPlayback();
+	client.destroy();
+	process.exit(0);
+}
+
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
 
 client.login(env.DISCORD_TOKEN);

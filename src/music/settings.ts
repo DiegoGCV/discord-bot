@@ -4,14 +4,29 @@ import { z } from "zod";
 import { logger } from "../logger.js";
 
 const DEFAULT_VOLUME = 100;
+const DEFAULT_IDLE_TIMEOUT_MINUTES = 1;
+const MIN_IDLE_TIMEOUT_MINUTES = 1;
+const MAX_IDLE_TIMEOUT_MINUTES = 60;
 const SETTINGS_FILE = resolve(process.cwd(), "data", "settings.json");
 
 function clampVolume(volume: number): number {
 	return Math.max(0, Math.min(200, Math.round(volume)));
 }
 
+function clampIdleTimeoutMinutes(minutes: number): number {
+	return Math.max(
+		MIN_IDLE_TIMEOUT_MINUTES,
+		Math.min(MAX_IDLE_TIMEOUT_MINUTES, Math.round(minutes)),
+	);
+}
+
 const guildSettingsSchema = z.object({
-	volume: z.number().transform(clampVolume),
+	volume: z.number().transform(clampVolume).default(DEFAULT_VOLUME),
+	idleTimeoutMinutes: z
+		.number()
+		.transform(clampIdleTimeoutMinutes)
+		.default(DEFAULT_IDLE_TIMEOUT_MINUTES),
+	djRoleId: z.string().min(1).nullable().default(null),
 });
 
 const settingsFileSchema = z.record(z.string(), guildSettingsSchema);
@@ -55,16 +70,59 @@ function saveSettings(data: Record<string, GuildSettings>): void {
 
 const settings = loadSettings();
 
+function getOrDefaultGuildSettings(guildId: string): GuildSettings {
+	return (
+		settings[guildId] ?? {
+			volume: DEFAULT_VOLUME,
+			idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
+			djRoleId: null,
+		}
+	);
+}
+
 export function getGuildVolume(guildId: string): number {
-	const saved = settings[guildId]?.volume;
-	return typeof saved === "number" && Number.isFinite(saved)
-		? clampVolume(saved)
-		: DEFAULT_VOLUME;
+	return getOrDefaultGuildSettings(guildId).volume;
 }
 
 export function setGuildVolume(guildId: string, volume: number): number {
 	const clamped = clampVolume(volume);
-	settings[guildId] = { ...settings[guildId], volume: clamped };
+	settings[guildId] = {
+		...getOrDefaultGuildSettings(guildId),
+		volume: clamped,
+	};
 	saveSettings(settings);
 	return clamped;
+}
+
+export function getGuildIdleTimeoutMinutes(guildId: string): number {
+	return getOrDefaultGuildSettings(guildId).idleTimeoutMinutes;
+}
+
+export function setGuildIdleTimeoutMinutes(
+	guildId: string,
+	minutes: number,
+): number {
+	const clamped = clampIdleTimeoutMinutes(minutes);
+	settings[guildId] = {
+		...getOrDefaultGuildSettings(guildId),
+		idleTimeoutMinutes: clamped,
+	};
+	saveSettings(settings);
+	return clamped;
+}
+
+export function getGuildDjRoleId(guildId: string): string | null {
+	return getOrDefaultGuildSettings(guildId).djRoleId;
+}
+
+export function setGuildDjRoleId(
+	guildId: string,
+	roleId: string | null,
+): string | null {
+	settings[guildId] = {
+		...getOrDefaultGuildSettings(guildId),
+		djRoleId: roleId,
+	};
+	saveSettings(settings);
+	return roleId;
 }
