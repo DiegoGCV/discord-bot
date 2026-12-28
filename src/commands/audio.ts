@@ -4,14 +4,25 @@ import {
 	MessageFlags,
 	SlashCommandBuilder,
 } from "discord.js";
+import { logger } from "../logger.js";
 import { buildPlayerMenu } from "../music/menu.js";
 import {
+	clearQueue,
+	enqueuePlaylist,
 	enqueueTrack,
 	getMusicState,
+	type LoopMode,
+	MAX_PLAYLIST_TRACKS,
+	previousTrack,
+	removeFromQueue,
 	setActiveMenuMessage,
+	setLoopMode,
+	setPaused,
 	setVolume,
+	shuffleQueue,
 	skipTrack,
 	stopPlayback,
+	UserFacingError,
 } from "../music/player.js";
 import { getGuildVolume } from "../music/settings.js";
 import type { Command } from "../types.js";
@@ -97,11 +108,174 @@ const play: Command = {
 					: `Added to queue (#${position}): **${track.title}**`,
 			);
 		} catch (error) {
-			console.error("Failed to play track:", error);
+			logger.error(
+				{ err: error, guildId: interaction.guild.id },
+				"Failed to play track",
+			);
 			await interaction.followUp(
 				"Could not play that track. Check the console for details.",
 			);
 		}
+	},
+};
+
+const playlist: Command = {
+	data: new SlashCommandBuilder()
+		.setName("playlist")
+		.setDescription(
+			`Queues up to ${MAX_PLAYLIST_TRACKS} songs from a playlist URL`,
+		)
+		.addStringOption((option) =>
+			option
+				.setName("url")
+				.setDescription("Playlist URL (e.g., YouTube playlist link)")
+				.setRequired(true),
+		)
+		.addBooleanOption((option) =>
+			option
+				.setName("shuffle")
+				.setDescription("Shuffle the playlist before adding it to the queue")
+				.setRequired(false),
+		),
+
+	async execute(interaction) {
+		if (!interaction.guild) return;
+
+		const member = interaction.member;
+		const voiceChannel =
+			member instanceof GuildMember ? member.voice.channel : null;
+
+		if (!voiceChannel) {
+			await interaction.reply({
+				content: "Join a voice channel first!",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		const url = interaction.options.getString("url", true).trim();
+		const shuffle = interaction.options.getBoolean("shuffle") ?? false;
+		const requestedBy =
+			member instanceof GuildMember
+				? member.displayName
+				: interaction.user.displayName;
+		await interaction.deferReply();
+
+		try {
+			const textChannel = interaction.channel?.isSendable()
+				? interaction.channel
+				: null;
+			const { playlistTitle, added, skipped } = await enqueuePlaylist(
+				voiceChannel,
+				textChannel,
+				url,
+				requestedBy,
+				{ shuffle },
+			);
+
+			const shuffledText = shuffle ? " (shuffled)" : "";
+			const skippedText =
+				skipped > 0 ? ` — skipped ${skipped} unavailable` : "";
+			await interaction.followUp(
+				`Queued **${added} ${added === 1 ? "song" : "songs"}** from **${playlistTitle}**${shuffledText}${skippedText}.`,
+			);
+		} catch (error) {
+			if (error instanceof UserFacingError) {
+				await interaction.followUp(error.message);
+				return;
+			}
+
+			logger.error(
+				{ err: error, guildId: interaction.guild.id },
+				"Failed to load playlist",
+			);
+			await interaction.followUp(
+				"Could not load that playlist. Check the console for details.",
+			);
+		}
+	},
+};
+
+const pause: Command = {
+	data: new SlashCommandBuilder()
+		.setName("pause")
+		.setDescription("Pauses the current song"),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const state = getMusicState(guildId);
+		if (!state?.playing) {
+			await interaction.reply({
+				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		if (state.paused) {
+			await interaction.reply({
+				content: "Playback is already paused. Use `/resume` to continue.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		setPaused(guildId, true);
+		await interaction.reply("Paused playback.");
+	},
+};
+
+const resume: Command = {
+	data: new SlashCommandBuilder()
+		.setName("resume")
+		.setDescription("Resumes paused playback"),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const state = getMusicState(guildId);
+		if (!state?.playing) {
+			await interaction.reply({
+				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		if (!state.paused) {
+			await interaction.reply({
+				content: "Playback isn't paused.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		setPaused(guildId, false);
+		await interaction.reply("Resumed playback.");
+	},
+};
+
+const previous: Command = {
+	data: new SlashCommandBuilder()
+		.setName("previous")
+		.setDescription("Plays the previous song from history"),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		if (!previousTrack(guildId)) {
+			await interaction.reply({
+				content: "There is no previous song in history.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.reply("Playing the previous song...");
 	},
 };
 
@@ -142,6 +316,116 @@ const stop: Command = {
 
 		stopPlayback(guildId);
 		await interaction.reply("Stopped playback and cleared the queue.");
+	},
+};
+
+const loop: Command = {
+	data: new SlashCommandBuilder()
+		.setName("loop")
+		.setDescription("Sets the repeat mode for the current song or queue")
+		.addStringOption((option) =>
+			option
+				.setName("mode")
+				.setDescription("Repeat mode")
+				.setRequired(true)
+				.addChoices(
+					{ name: "Off", value: "off" },
+					{ name: "Track", value: "track" },
+					{ name: "Queue", value: "queue" },
+				),
+		),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const mode = interaction.options.getString("mode", true) as LoopMode;
+		setLoopMode(guildId, mode);
+
+		const message =
+			mode === "off"
+				? "Loop disabled."
+				: mode === "track"
+					? "Looping the **current track**."
+					: "Looping the **entire queue**.";
+		await interaction.reply(message);
+	},
+};
+
+const shuffle: Command = {
+	data: new SlashCommandBuilder()
+		.setName("shuffle")
+		.setDescription("Shuffles the upcoming songs in the queue"),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const count = shuffleQueue(guildId);
+		if (count === null || count < 2) {
+			await interaction.reply({
+				content: "Need at least 2 upcoming songs in the queue to shuffle.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.reply(`Shuffled **${count}** songs in the queue.`);
+	},
+};
+
+const remove: Command = {
+	data: new SlashCommandBuilder()
+		.setName("remove")
+		.setDescription("Removes a song from the queue by its position number")
+		.addIntegerOption((option) =>
+			option
+				.setName("position")
+				.setDescription("Position number from the Queue list (starting at 1)")
+				.setMinValue(1)
+				.setRequired(true),
+		),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const position = interaction.options.getInteger("position", true);
+		const removed = removeFromQueue(guildId, position);
+
+		if (!removed) {
+			await interaction.reply({
+				content: `Invalid position **#${position}**. Check the Queue list for valid numbers.`,
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.reply(`Removed **#${position}: ${removed.title}**.`);
+	},
+};
+
+const clear: Command = {
+	data: new SlashCommandBuilder()
+		.setName("clear")
+		.setDescription("Clears upcoming songs without stopping the current song"),
+
+	async execute(interaction) {
+		const guildId = await getVerifiedGuildId(interaction);
+		if (!guildId) return;
+
+		const removed = clearQueue(guildId);
+		if (!removed) {
+			await interaction.reply({
+				content: "The queue is already empty.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.reply(
+			`Cleared **${removed} ${removed === 1 ? "song" : "songs"}** from the queue.`,
+		);
 	},
 };
 
@@ -211,4 +495,18 @@ const menu: Command = {
 	},
 };
 
-export const audioCommands: Command[] = [play, skip, stop, volume, menu];
+export const audioCommands: Command[] = [
+	play,
+	playlist,
+	pause,
+	resume,
+	previous,
+	skip,
+	stop,
+	loop,
+	shuffle,
+	remove,
+	clear,
+	volume,
+	menu,
+];

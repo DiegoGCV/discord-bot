@@ -18,25 +18,37 @@ import {
 	TextInputStyle,
 	ThumbnailBuilder,
 } from "discord.js";
+import { logger } from "../logger.js";
 import { getMusicIcon } from "./icon.js";
 import {
+	cycleLoopMode,
+	enqueuePlaylist,
 	enqueueTrack,
 	getMusicState,
 	getQueueSnapshot,
+	MAX_PLAYLIST_TRACKS,
+	previousTrack,
 	setVolume,
 	skipTrack,
 	stopPlayback,
+	type Track,
+	togglePause,
+	UserFacingError,
 } from "./player.js";
 import { getGuildVolume } from "./settings.js";
 
 const ID = {
-	play: "music:play",
+	previous: "music:previous",
+	pause: "music:pause",
 	skip: "music:skip",
 	stop: "music:stop",
+	loop: "music:loop",
+	play: "music:play",
+	playlist: "music:playlist",
 	volume: "music:volume",
 	queue: "music:queue",
-	nextDuration: "music:next:duration",
 	playModal: "music:modal:play",
+	playlistModal: "music:modal:playlist",
 	volumeModal: "music:modal:volume",
 } as const;
 
@@ -68,14 +80,45 @@ function buildProgressBar(
 	return `\`${elapsedLabel}\` ${bar} \`${formatTime(durationSeconds)}\``;
 }
 
+function formatTimelineEntry(track: Track, bold = false): string {
+	const maxTitle = 55;
+	const shortTitle =
+		track.title.length > maxTitle
+			? `${track.title.slice(0, maxTitle - 3)}...`
+			: track.title;
+	const duration = track.duration ? formatTime(track.duration) : "Live";
+	const titlePart = bold
+		? `**[${shortTitle}](${track.url})**`
+		: `[${shortTitle}](${track.url})`;
+	return `${titlePart} — ${track.artist} · \`${duration}\``;
+}
+
 export function buildPlayerMenu(guildId: string) {
 	const snapshot = getQueueSnapshot(guildId);
 	const icon = getMusicIcon();
 	const header = icon ? `${icon} Music Player` : "Music Player";
 
-	const container = new ContainerBuilder().setAccentColor(
-		snapshot.playing ? 0x9b59ff : 0x5865f2,
-	);
+	const accentColor = snapshot.paused
+		? 0xfee75c
+		: snapshot.playing
+			? 0x9b59ff
+			: 0x5865f2;
+
+	const loopLabel =
+		snapshot.loopMode === "off"
+			? "Off"
+			: snapshot.loopMode === "track"
+				? "Track"
+				: "Queue";
+
+	const loopButtonLabel =
+		snapshot.loopMode === "off"
+			? "Loop"
+			: snapshot.loopMode === "track"
+				? "Loop: 1"
+				: "Loop: All";
+
+	const container = new ContainerBuilder().setAccentColor(accentColor);
 
 	if (snapshot.currentTrack) {
 		const track = snapshot.currentTrack;
@@ -83,9 +126,10 @@ export function buildPlayerMenu(guildId: string) {
 		const durationLabel = track.duration
 			? ` · ${formatTime(track.duration)}`
 			: "";
+		const headerStatus = snapshot.paused ? `${header} · Paused` : header;
 
 		const textLines = [
-			new TextDisplayBuilder().setContent(`-# ${header}`),
+			new TextDisplayBuilder().setContent(`-# ${headerStatus}`),
 			new TextDisplayBuilder().setContent(`## [${track.title}](${track.url})`),
 			new TextDisplayBuilder().setContent(`-# ${track.artist}${durationLabel}`),
 		];
@@ -109,7 +153,7 @@ export function buildPlayerMenu(guildId: string) {
 				buildProgressBar(elapsedSec, track.duration),
 			),
 			new TextDisplayBuilder().setContent(
-				`-# Volume: ${snapshot.volume}% · In queue: ${snapshot.queue.length} · Requested by ${track.requestedBy}`,
+				`-# Volume: ${snapshot.volume}% · Queue: ${snapshot.queue.length} · Loop: ${loopLabel} · Requested by ${track.requestedBy}`,
 			),
 		);
 	} else {
@@ -121,16 +165,30 @@ export function buildPlayerMenu(guildId: string) {
 			new TextDisplayBuilder().setContent(`-# ${header}`),
 			new TextDisplayBuilder().setContent(statusText),
 			new TextDisplayBuilder().setContent(
-				`-# Volume: ${snapshot.volume}% · In queue: ${snapshot.queue.length}`,
+				`-# Volume: ${snapshot.volume}% · Queue: ${snapshot.queue.length} · Loop: ${loopLabel}`,
 			),
 		);
 	}
 
-	const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+	if (snapshot.emptyChannel) {
+		container.addTextDisplayComponents(
+			new TextDisplayBuilder().setContent(
+				"-# Everyone left voice — disconnecting in 1 minute.",
+			),
+		);
+	}
+
+	const controlsRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
 		new ButtonBuilder()
-			.setCustomId(ID.play)
-			.setLabel("Play")
-			.setStyle(ButtonStyle.Success),
+			.setCustomId(ID.previous)
+			.setLabel("Previous")
+			.setStyle(ButtonStyle.Secondary)
+			.setDisabled(!snapshot.previousTrack),
+		new ButtonBuilder()
+			.setCustomId(ID.pause)
+			.setLabel(snapshot.paused ? "Resume" : "Pause")
+			.setStyle(snapshot.paused ? ButtonStyle.Success : ButtonStyle.Primary)
+			.setDisabled(!snapshot.playing),
 		new ButtonBuilder()
 			.setCustomId(ID.skip)
 			.setLabel("Skip")
@@ -141,6 +199,26 @@ export function buildPlayerMenu(guildId: string) {
 			.setLabel("Stop")
 			.setStyle(ButtonStyle.Danger)
 			.setDisabled(!snapshot.connected),
+		new ButtonBuilder()
+			.setCustomId(ID.loop)
+			.setLabel(loopButtonLabel)
+			.setStyle(
+				snapshot.loopMode === "off"
+					? ButtonStyle.Secondary
+					: ButtonStyle.Primary,
+			)
+			.setDisabled(!snapshot.connected),
+	);
+
+	const actionsRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+		new ButtonBuilder()
+			.setCustomId(ID.play)
+			.setLabel("Play")
+			.setStyle(ButtonStyle.Success),
+		new ButtonBuilder()
+			.setCustomId(ID.playlist)
+			.setLabel("Playlist")
+			.setStyle(ButtonStyle.Secondary),
 		new ButtonBuilder()
 			.setCustomId(ID.volume)
 			.setLabel("Volume")
@@ -157,34 +235,33 @@ export function buildPlayerMenu(guildId: string) {
 				.setDivider(true)
 				.setSpacing(SeparatorSpacingSize.Small),
 		)
-		.addActionRowComponents(row);
+		.addActionRowComponents(controlsRow, actionsRow);
 
-	const nextTrack = snapshot.queue[0];
-	if (nextTrack) {
-		const nextDuration = nextTrack.duration
-			? formatTime(nextTrack.duration)
-			: "Live";
+	const timelineLines: string[] = [];
+	if (snapshot.previousTrack) {
+		timelineLines.push(
+			`-# Prev · ${formatTimelineEntry(snapshot.previousTrack)}`,
+		);
+	}
+	if (snapshot.currentTrack) {
+		const nowLabel = snapshot.paused ? "Paused" : "Now";
+		timelineLines.push(
+			`**${nowLabel}** · ${formatTimelineEntry(snapshot.currentTrack, true)}`,
+		);
+	}
+	if (snapshot.queue[0]) {
+		timelineLines.push(`-# Next · ${formatTimelineEntry(snapshot.queue[0])}`);
+	}
 
+	if (timelineLines.length > 0) {
 		container
 			.addSeparatorComponents(
 				new SeparatorBuilder()
 					.setDivider(true)
 					.setSpacing(SeparatorSpacingSize.Small),
 			)
-			.addSectionComponents(
-				new SectionBuilder()
-					.addTextDisplayComponents(
-						new TextDisplayBuilder().setContent(
-							`-# Up next\n**[${nextTrack.title}](${nextTrack.url})**\n-# ${nextTrack.artist}`,
-						),
-					)
-					.setButtonAccessory(
-						new ButtonBuilder()
-							.setCustomId(ID.nextDuration)
-							.setLabel(nextDuration)
-							.setStyle(ButtonStyle.Secondary)
-							.setDisabled(true),
-					),
+			.addTextDisplayComponents(
+				new TextDisplayBuilder().setContent(timelineLines.join("\n")),
 			);
 	}
 
@@ -222,11 +299,18 @@ function buildQueueEmbed(guildId: string) {
 		}
 	}
 
+	const loopText =
+		snapshot.loopMode === "off"
+			? "Off"
+			: snapshot.loopMode === "track"
+				? "Track"
+				: "Queue";
+
 	return new EmbedBuilder()
 		.setTitle("Playback Queue")
 		.setColor(0x5865f2)
 		.setDescription(lines.length > 0 ? lines.join("\n") : "The queue is empty.")
-		.setFooter({ text: `Volume: ${snapshot.volume}%` });
+		.setFooter({ text: `Volume: ${snapshot.volume}% · Loop: ${loopText}` });
 }
 
 function getMemberVoiceChannel(
@@ -291,6 +375,34 @@ async function handleButton(interaction: ButtonInteraction) {
 		return;
 	}
 
+	if (interaction.customId === ID.playlist) {
+		if (!getMemberVoiceChannel(interaction)) {
+			await interaction.reply({
+				content: "Join a voice channel first!",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		const urlInput = new TextInputBuilder()
+			.setCustomId("url")
+			.setStyle(TextInputStyle.Short)
+			.setPlaceholder("https://www.youtube.com/playlist?list=...")
+			.setRequired(true);
+
+		const modal = new ModalBuilder()
+			.setCustomId(ID.playlistModal)
+			.setTitle("Add a playlist")
+			.addLabelComponents(
+				new LabelBuilder()
+					.setLabel(`Playlist URL (up to ${MAX_PLAYLIST_TRACKS} songs)`)
+					.setTextInputComponent(urlInput),
+			);
+
+		await interaction.showModal(modal);
+		return;
+	}
+
 	if (interaction.customId === ID.volume) {
 		if (
 			getMusicState(guildId)?.playing &&
@@ -326,6 +438,53 @@ async function handleButton(interaction: ButtonInteraction) {
 			embeds: [buildQueueEmbed(guildId)],
 			flags: MessageFlags.Ephemeral,
 		});
+		return;
+	}
+
+	if (interaction.customId === ID.previous) {
+		if (!(await ensureSameVoiceChannel(interaction))) return;
+
+		if (!previousTrack(guildId)) {
+			await interaction.reply({
+				content: "There is no previous song in history.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.update(buildPlayerMenu(guildId));
+		return;
+	}
+
+	if (interaction.customId === ID.pause) {
+		if (!(await ensureSameVoiceChannel(interaction))) return;
+
+		const paused = togglePause(guildId);
+		if (paused === null) {
+			await interaction.reply({
+				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.update(buildPlayerMenu(guildId));
+		return;
+	}
+
+	if (interaction.customId === ID.loop) {
+		if (!(await ensureSameVoiceChannel(interaction))) return;
+
+		const mode = cycleLoopMode(guildId);
+		if (!mode) {
+			await interaction.reply({
+				content: "Nothing is playing right now.",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		await interaction.update(buildPlayerMenu(guildId));
 		return;
 	}
 
@@ -408,9 +567,70 @@ async function handleModal(interaction: ModalSubmitInteraction) {
 				flags: MessageFlags.Ephemeral,
 			});
 		} catch (error) {
-			console.error("Failed to play track from menu:", error);
+			logger.error({ err: error, guildId }, "Failed to play track from menu");
 			await interaction.followUp({
 				content: "Could not play that track. Check the console for details.",
+				flags: MessageFlags.Ephemeral,
+			});
+		}
+		return;
+	}
+
+	if (interaction.customId === ID.playlistModal) {
+		const voiceChannel = getMemberVoiceChannel(interaction);
+		if (!voiceChannel) {
+			await interaction.reply({
+				content: "Join a voice channel first!",
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		const url = interaction.fields.getTextInputValue("url").trim();
+		const requestedBy =
+			interaction.member instanceof GuildMember
+				? interaction.member.displayName
+				: interaction.user.displayName;
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+		try {
+			const textChannel = interaction.channel?.isSendable()
+				? interaction.channel
+				: null;
+			const { playlistTitle, added, skipped } = await enqueuePlaylist(
+				voiceChannel,
+				textChannel,
+				url,
+				requestedBy,
+			);
+
+			if (interaction.isFromMessage()) {
+				await interaction.message
+					.edit(buildPlayerMenu(guildId))
+					.catch(() => {});
+			}
+
+			const skippedText =
+				skipped > 0 ? ` (skipped ${skipped} unavailable)` : "";
+			await interaction.followUp({
+				content: `Queued **${added} ${added === 1 ? "song" : "songs"}** from **${playlistTitle}**${skippedText}.`,
+				flags: MessageFlags.Ephemeral,
+			});
+		} catch (error) {
+			if (error instanceof UserFacingError) {
+				await interaction.followUp({
+					content: error.message,
+					flags: MessageFlags.Ephemeral,
+				});
+				return;
+			}
+
+			logger.error(
+				{ err: error, guildId },
+				"Failed to load playlist from menu",
+			);
+			await interaction.followUp({
+				content: "Could not load that playlist. Check the console for details.",
 				flags: MessageFlags.Ephemeral,
 			});
 		}

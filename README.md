@@ -2,27 +2,39 @@
 
 A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 
-It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with a live-updating progress bar, song metadata, requester tracking, and a spinning custom icon, supports real-time persistent volume control, and organizes slash commands by category.
+It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with playlists, pause/resume, loop, history, a live-updating progress bar, song metadata, requester tracking, and a spinning custom icon, supports real-time persistent volume control, and organizes slash commands by category.
 
 ## Features
 
 - Modular command structure grouped by category (`audio`, `misc`)
 - Shared command registry used by both the bot and the deploy script
-- Slash commands: `/ping`, `/gif`, `/play`, `/skip`, `/stop`, `/volume`, `/menu`
-- **Interactive Components V2 music player menu** (sent automatically whenever a song starts or advances, and available anytime via `/menu`):
+- Slash commands: `/ping`, `/gif`, `/play`, `/playlist`, `/pause`, `/resume`, `/previous`, `/skip`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/volume`, `/menu`
+- **Interactive Components V2 music player menu** (sent automatically whenever a song starts or advances, available anytime via `/menu`, and **deletes the previous menu message** so chat stays clean):
   - **Rich track details** fetched from `yt-dlp` (**artist/channel**, **duration**, and **thumbnail** artwork)
   - **Requester tracking** showing who queued each song in the player menu, queue view, and plain-text fallback
-  - **Live progress bar** that automatically updates the latest active menu every 10 seconds using `@discordjs/voice` playback duration (stops when idle, stopped, or if the message is deleted)
-  - **"Up next" preview** below the buttons displaying the next queued track's title, artist, and duration badge (when a song is waiting)
-  - **Play** — opens a modal to search or paste a YouTube URL
-  - **Skip** — skips the current track
-  - **Stop** — stops playback, clears the queue, and disconnects
-  - **Volume** — opens a modal pre-filled with the saved volume (`0–200%`)
-  - **Queue** — displays the current track, requesters, and upcoming playlist ephemerally
+  - **Live progress bar** that automatically updates the latest active menu every 10 seconds using `@discordjs/voice` playback duration (freezes when paused and stops when idle, stopped, or deleted)
+  - **Prev / Now / Next timeline** below the buttons displaying the previous, current (or paused), and next track with artists and durations
+  - **Row 1 (playback controls):**
+    - **Previous** — replays the previous song from history (last 10 tracks; works even during the idle window)
+    - **Pause / Resume** — toggles playback and freezes/resumes the progress bar (turns the card accent yellow while paused)
+    - **Skip** — skips the current track (bypasses `Track` loop cleanly)
+    - **Stop** — stops playback, clears the queue, and disconnects
+    - **Loop** — cycles repeat mode (`Off` → `Track` → `Queue`)
+  - **Row 2 (add & queue):**
+    - **Play** — opens a modal to search or paste a single YouTube URL
+    - **Playlist** — opens a modal to queue up to **50 songs** from a playlist URL
+    - **Volume** — opens a modal pre-filled with the saved volume (`0–200%`)
+    - **Queue** — displays the current track, requesters, loop mode, and upcoming playlist ephemerally
+- **Playlist support** (`/playlist <url> [shuffle]` and the **Playlist** button):
+  - Fast extraction via `yt-dlp --flat-playlist -J` (up to **50 tracks** per playlist)
+  - Automatically skips deleted/private/unavailable entries and reports how many were skipped
+  - Rejects endless YouTube Mix/Radio URLs (`list=RD...`) and non-playlist links with clear messages
+  - Refreshes any missing track metadata (`artist`, `duration`, `thumbnail`) right before playback
+- **Queue management:** `/shuffle`, `/remove <position>`, and `/clear` (all keep the active menu card in sync)
 - **Custom spinning title icon** generated from `assets/icon.png` and uploaded as an animated Application Emoji
 - YouTube playback from both **URLs** and **search queries**
 - Per-server song queue with automatic track advancement
-- **1-minute idle timeout**: stays connected in voice for 60 seconds after the queue ends (canceled automatically if another song is played)
+- **1-minute idle & empty-channel timeouts**: stays connected in voice for 60 seconds after the queue ends or when everyone leaves the voice channel (canceled automatically if another song plays or someone rejoins)
 - **Persistent volume (`0–200%`)**: saved per server in `data/settings.json` across restarts
 - Random GIF search powered by **GIPHY**
 - Native Opus audio transcoding via `@discordjs/opus` for low CPU usage
@@ -85,7 +97,7 @@ _(Key runtime packages: `discord.js`, `@discordjs/voice`, `@discordjs/opus`, `@s
 
 ### 3. Configure `.env`
 
-Create a `.env` file in the project root (or copy `.env.example`):
+Create a `.env` file in the project root (or copy `.env.example` if you keep one in the repo):
 
 ```env
 DISCORD_TOKEN=your_bot_token_here
@@ -161,17 +173,25 @@ npm run build      # type-check & compile with TypeScript
 
 ## Commands
 
-| Command           | Category | Description                                                                           |
-| ----------------- | -------- | ------------------------------------------------------------------------------------- |
-| `/ping`           | Misc     | Replies with `Pong!`                                                                  |
-| `/gif <query>`    | Misc     | Sends a random GIF from GIPHY matching your search term                               |
-| `/play <query>`   | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)   |
-| `/skip`           | Audio    | Skips the current song (starts the 1-minute idle timer if no songs remain)            |
-| `/stop`           | Audio    | Stops playback, clears the queue, and disconnects from voice immediately              |
-| `/volume [level]` | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts            |
-| `/menu`           | Audio    | Opens the interactive music player menu (also sent automatically when a track starts) |
+| Command                    | Category | Description                                                                                 |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `/ping`                    | Misc     | Replies with `Pong!`                                                                        |
+| `/gif <query>`             | Misc     | Sends a random GIF from GIPHY matching your search term                                     |
+| `/play <query>`            | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)         |
+| `/playlist <url> [shuffle]` | Audio   | Queues up to 50 songs from a playlist URL, with an optional shuffle toggle                  |
+| `/pause`                   | Audio    | Pauses the current song                                                                     |
+| `/resume`                  | Audio    | Resumes paused playback                                                                     |
+| `/previous`                | Audio    | Plays the previous song from history (last 10 tracks)                                       |
+| `/skip`                    | Audio    | Skips the current song (bypasses `Track` loop; starts the idle timer if nothing remains)    |
+| `/stop`                    | Audio    | Stops playback, clears the queue, and disconnects from voice immediately                    |
+| `/loop <mode>`             | Audio    | Sets repeat mode: `Off`, `Track`, or `Queue`                                                |
+| `/shuffle`                 | Audio    | Shuffles the upcoming songs in the queue                                                    |
+| `/remove <position>`       | Audio    | Removes a song from the queue by its position number (from the Queue list, starting at `1`) |
+| `/clear`                   | Audio    | Clears all upcoming songs without stopping the current song                                 |
+| `/volume [level]`          | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts                  |
+| `/menu`                    | Audio    | Opens the interactive music player menu (replaces the previous active menu message)         |
 
-> `/skip`, `/stop`, and `/volume` (while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
+> Playback, loop, and queue commands (`/pause`, `/resume`, `/previous`, `/skip`, `/stop`, `/loop`, `/shuffle`, `/remove`, `/clear`, and `/volume` while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
 >
 > Only the **latest active menu message** per server updates its progress bar automatically to stay safely within Discord's rate limits.
 
@@ -195,18 +215,18 @@ discord-bot/
 ├── src/
 │   ├── commands/
 │   │   ├── index.ts         # Combines and exports all command categories
-│   │   ├── audio.ts         # /play, /skip, /stop, /volume, /menu
+│   │   ├── audio.ts         # /play, /playlist, /pause, /resume, /previous, /skip, /stop, /loop, /shuffle, /remove, /clear, /volume, /menu
 │   │   └── misc.ts          # /ping, /gif (GIPHY)
 │   ├── music/
 │   │   ├── icon.ts          # Generates and uploads the spinning Application Emoji
-│   │   ├── menu.ts          # Components V2 player card, "Up next" preview, queue embed, and handlers
-│   │   ├── player.ts        # Voice connection, queue, yt-dlp metadata/streaming, requester tracking, progress timer, idle timeout, volume
+│   │   ├── menu.ts          # Components V2 player card, Prev/Now/Next timeline, queue embed, and button/modal handlers
+│   │   ├── player.ts        # Voice connection, queue, history, playlists, pause/loop, metadata/streaming, progress timer, idle & empty-channel timeouts, volume
 │   │   └── settings.ts      # Persists and Zod-validates per-server settings (volume) in data/settings.json
 │   ├── env.ts               # Zod validation for environment variables
 │   ├── logger.ts            # Pino structured logger helper
 │   ├── types.ts             # Shared Command interface
 │   ├── deploy-commands.ts   # Registers slash commands from commands/index.ts
-│   └── index.ts             # Bot entry point and interaction router
+│   └── index.ts             # Bot entry point, voice state listener, and interaction router
 ├── .env                     # Bot credentials & API keys (gitignored)
 ├── .env.example             # Optional template of required environment variables
 ├── .gitignore
@@ -223,8 +243,10 @@ discord-bot/
 - **`Error: Used disallowed intents`:** Make sure **Message Content Intent** is toggled ON under **Bot → Privileged Gateway Intents** in the Developer Portal and saved (or remove `MessageContent` from `intents` in `src/index.ts` if you only use slash commands).
 - **Commands not showing up:** Confirm you ran `npm run deploy-commands`, invited the bot with the `applications.commands` scope, and reloaded Discord.
 - **Old menu buttons fail after updating to Components V2:** Run a fresh `/menu` command—older embed messages can't seamlessly convert in place.
-- **YouTube track fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
-- **Progress bar stops updating:** Only the latest active menu message updates (running `/menu` transfers updates to the new message), and updates stop automatically if that message is deleted.
+- **YouTube track or playlist fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
+- **Playlist link rejected:** `/playlist` only accepts regular playlist URLs (not single-video links or endless YouTube Mix/Radio links containing `list=RD...`). Use `/play` for single songs.
+- **Progress bar stops updating:** Updates pause automatically while playback is paused, only track the latest active menu message (running `/menu` replaces the previous menu), and stop if that message is deleted.
+- **Bot leaves voice unexpectedly:** The bot disconnects automatically 1 minute after the queue finishes **or** 1 minute after all human listeners leave the voice channel.
 - **Volume change fails or produces no sound:** Confirm `@discordjs/opus` and `ffmpeg-static` are installed (`npm install @discordjs/opus ffmpeg-static`). If prebuilt binaries aren't available for your platform/Node version, fall back to `opusscript`.
 - **Knip warnings or schema trust error:** Keep `@discordjs/opus` and `@snazzah/davey` under `ignoreDependencies` (`@discordjs/voice` loads them dynamically) and `"yt-dlp"` under `ignoreBinaries` (system CLI tool). Use `"$schema": "./node_modules/knip/schema.json"` in `knip.json` to avoid VS Code untrusted-domain warnings.
 - **`npm audit` reports `tar` vulnerabilities:** These come from the install-time chain `@discordjs/voice → prism-media → @discordjs/opus → @discordjs/node-pre-gyp → tar`, which only runs during `npm install` to unpack prebuilt binaries—never at runtime. They are safe to ignore until upstream updates; **do not** run `npm audit fix --force`.

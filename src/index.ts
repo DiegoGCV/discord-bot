@@ -10,7 +10,10 @@ import { env } from "./env.js";
 import { logger } from "./logger.js";
 import { initMusicIcon } from "./music/icon.js";
 import { buildPlayerMenu, handlePlayerComponent } from "./music/menu.js";
-import { setTrackStartMenuBuilder } from "./music/player.js";
+import {
+	handleVoiceStateUpdate,
+	setTrackStartMenuBuilder,
+} from "./music/player.js";
 import type { Command } from "./types.js";
 
 setTrackStartMenuBuilder(buildPlayerMenu);
@@ -32,6 +35,10 @@ const client = new Client({
 client.once(Events.ClientReady, async (readyClient) => {
 	logger.info({ tag: readyClient.user.tag }, "Bot logged in");
 	await initMusicIcon(readyClient);
+});
+
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+	handleVoiceStateUpdate(oldState, newState);
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
