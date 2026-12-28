@@ -29,13 +29,16 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 - **Node.js** `v24.17.0` or newer (required by `discord.js` v14)
 - **yt-dlp** installed and available in your `PATH`
   - Windows (winget):
+
     ```powershell
     winget install yt-dlp.yt-dlp
     ```
   - Keep it up to date if YouTube changes break playback:
+
     ```powershell
     yt-dlp -U
     ```
+
 - **Deno** (optional/recommended) — used automatically by `yt-dlp` to solve YouTube JS challenges
 - A free **GIPHY API key** from [developers.giphy.com](https://developers.giphy.com/) (for `/gif`)
 
@@ -47,7 +50,7 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 npm install
 ```
 
-*(Key runtime packages: `discord.js`, `@discordjs/voice`, `@snazzah/davey`, `dotenv`, `opusscript`, `ffmpeg-static`.)*
+_(Key runtime packages: `discord.js`, `@discordjs/voice`, `@snazzah/davey`, `dotenv`, `opusscript`, `ffmpeg-static`.)_
 
 ### 2. Create a Discord bot application
 
@@ -56,7 +59,7 @@ npm install
    - Reset and copy the **Bot Token**.
    - Under **Privileged Gateway Intents**, enable **Message Content Intent** (and click **Save Changes**).
 3. Open **General Information** and copy the **Application ID** (Client ID).
-4. Open **OAuth2 → URL Generator** *(works for private bots too, as the owner)*:
+4. Open **OAuth2 → URL Generator** _(works for private bots too, as the owner)_:
    - **Scopes:** `bot`, `applications.commands`
    - **Bot Permissions:** `Send Messages`, `Connect`, `Speak`, `Use Slash Commands`
    - Open the generated URL and invite the bot to your server.
@@ -95,7 +98,7 @@ Run this once initially and whenever you add or edit commands:
 npm run deploy-commands
 ```
 
-*(If commands don't appear immediately in Discord, press `Ctrl + R` / `Cmd + R` to reload.)*
+_(If commands don't appear immediately in Discord, press `Ctrl + R` / `Cmd + R` to reload.)_
 
 ### 6. Run the bot
 
@@ -114,15 +117,15 @@ npm start
 
 ## Commands
 
-| Command | Category | Description |
-| --- | --- | --- |
-| `/ping` | Misc | Replies with `Pong!` |
-| `/gif <query>` | Misc | Sends a random GIF from GIPHY matching your search term |
-| `/play <query>` | Audio | Plays a YouTube URL or search query in your voice channel (or adds it to the queue) |
-| `/skip` | Audio | Skips the current song (starts the 1-minute idle timer if no songs remain) |
-| `/stop` | Audio | Stops playback, clears the queue, and disconnects from voice immediately |
-| `/volume [level]` | Audio | Shows or sets playback volume (`0–200%`), saved per server across restarts |
-| `/menu` | Audio | Opens the interactive music player menu (also sent automatically when a track starts) |
+| Command           | Category | Description                                                                           |
+| ----------------- | -------- | ------------------------------------------------------------------------------------- |
+| `/ping`           | Misc     | Replies with `Pong!`                                                                  |
+| `/gif <query>`    | Misc     | Sends a random GIF from GIPHY matching your search term                               |
+| `/play <query>`   | Audio    | Plays a YouTube URL or search query in your voice channel (or adds it to the queue)   |
+| `/skip`           | Audio    | Skips the current song (starts the 1-minute idle timer if no songs remain)            |
+| `/stop`           | Audio    | Stops playback, clears the queue, and disconnects from voice immediately              |
+| `/volume [level]` | Audio    | Shows or sets playback volume (`0–200%`), saved per server across restarts            |
+| `/menu`           | Audio    | Opens the interactive music player menu (also sent automatically when a track starts) |
 
 > `/skip`, `/stop`, and `/volume` (while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
 
