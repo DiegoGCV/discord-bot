@@ -2,19 +2,23 @@
 
 A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 
-It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes an interactive button-based music player menu with a spinning custom icon, supports real-time persistent volume control, and organizes slash commands by category.
+It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encrypted voice (DAVE), includes a **Components V2** interactive music player menu with a live-updating progress bar, song metadata, requester tracking, and a spinning custom icon, supports real-time persistent volume control, and organizes slash commands by category.
 
 ## Features
 
 - Modular command structure grouped by category (`audio`, `misc`)
 - Shared command registry used by both the bot and the deploy script
 - Slash commands: `/ping`, `/gif`, `/play`, `/skip`, `/stop`, `/volume`, `/menu`
-- **Interactive music player menu** (sent automatically whenever a song starts or advances, and available anytime via `/menu`):
+- **Interactive Components V2 music player menu** (sent automatically whenever a song starts or advances, and available anytime via `/menu`):
+  - **Rich track details** fetched from `yt-dlp` (**artist/channel**, **duration**, and **thumbnail** artwork)
+  - **Requester tracking** showing who queued each song in the player menu, queue view, and plain-text fallback
+  - **Live progress bar** that automatically updates the latest active menu every 10 seconds using `@discordjs/voice` playback duration (stops when idle, stopped, or if the message is deleted)
+  - **"Up next" preview** below the buttons displaying the next queued track's title, artist, and duration badge (when a song is waiting)
   - **Play** — opens a modal to search or paste a YouTube URL
   - **Skip** — skips the current track
   - **Stop** — stops playback, clears the queue, and disconnects
   - **Volume** — opens a modal pre-filled with the saved volume (`0–200%`)
-  - **Queue** — displays the current track and upcoming playlist ephemerally
+  - **Queue** — displays the current track, requesters, and upcoming playlist ephemerally
 - **Custom spinning title icon** generated from `assets/icon.png` and uploaded as an animated Application Emoji
 - YouTube playback from both **URLs** and **search queries**
 - Per-server song queue with automatic track advancement
@@ -26,16 +30,29 @@ It streams YouTube audio as WebM/Opus via `yt-dlp` with Discord end-to-end encry
 
 ## Prerequisites
 
-- **Node.js** `v24.17.0` or newer (required by `discord.js` v14)
+- **Node.js** `v22.12.0` or newer (required by `@discordjs/voice`; Node.js 24 LTS or 26 LTS recommended)
 - **yt-dlp** installed and available in your `PATH`
   - Windows (winget):
 
     ```powershell
     winget install yt-dlp.yt-dlp
     ```
+
+  - macOS (Homebrew):
+
+    ```bash
+    brew install yt-dlp
+    ```
+
+  - Linux (pipx):
+
+    ```bash
+    pipx install yt-dlp
+    ```
+
   - Keep it up to date if YouTube changes break playback:
 
-    ```powershell
+    ```bash
     yt-dlp -U
     ```
 
@@ -57,16 +74,16 @@ _(Key runtime packages: `discord.js`, `@discordjs/voice`, `@snazzah/davey`, `dot
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and create an application.
 2. Open the **Bot** tab:
    - Reset and copy the **Bot Token**.
-   - Under **Privileged Gateway Intents**, enable **Message Content Intent** (and click **Save Changes**).
+   - _(Optional)_ Under **Privileged Gateway Intents**, enable **Message Content Intent** (and click **Save Changes**) **only if** your bot reads plain chat messages. Slash commands and menu buttons do not require it.
 3. Open **General Information** and copy the **Application ID** (Client ID).
 4. Open **OAuth2 → URL Generator** _(works for private bots too, as the owner)_:
    - **Scopes:** `bot`, `applications.commands`
-   - **Bot Permissions:** `Send Messages`, `Connect`, `Speak`, `Use Slash Commands`
+   - **Bot Permissions:** `Send Messages`, `Embed Links`, `Connect`, `Speak`, `Use Slash Commands`
    - Open the generated URL and invite the bot to your server.
 
 ### 3. Configure `.env`
 
-Create a `.env` file in the project root:
+Create a `.env` file in the project root (or copy `.env.example` if you keep one in the repo):
 
 ```env
 DISCORD_TOKEN=your_bot_token_here
@@ -115,6 +132,15 @@ npm run build
 npm start
 ```
 
+### 7. Formatting & linting (optional)
+
+If using [Biome](https://biomejs.dev/) (`biome.json`):
+
+```bash
+npm run check      # verify formatting & lint rules
+npm run check:fix  # auto-format & apply safe fixes
+```
+
 ## Commands
 
 | Command           | Category | Description                                                                           |
@@ -128,6 +154,8 @@ npm start
 | `/menu`           | Audio    | Opens the interactive music player menu (also sent automatically when a track starts) |
 
 > `/skip`, `/stop`, and `/volume` (while audio is playing) require you to be in the same voice channel as the bot. The same rule applies to the corresponding menu buttons.
+>
+> Only the **latest active menu message** per server updates its progress bar automatically to stay safely within Discord's rate limits.
 
 ## Adding New Commands
 
@@ -153,14 +181,16 @@ discord-bot/
 │   │   └── misc.ts          # /ping, /gif (GIPHY)
 │   ├── music/
 │   │   ├── icon.ts          # Generates and uploads the spinning Application Emoji
-│   │   ├── menu.ts          # Builds the player embed/buttons and handles clicks/modals
-│   │   ├── player.ts        # Voice connection, queue, yt-dlp streaming, 1-min idle timeout, volume
+│   │   ├── menu.ts          # Components V2 player card, "Up next" preview, queue embed, and handlers
+│   │   ├── player.ts        # Voice connection, queue, yt-dlp metadata/streaming, requester tracking, progress timer, idle timeout, volume
 │   │   └── settings.ts      # Persists per-server settings (volume) to data/settings.json
 │   ├── types.ts             # Shared Command interface
 │   ├── deploy-commands.ts   # Registers slash commands from commands/index.ts
 │   └── index.ts             # Bot entry point and interaction router
 ├── .env                     # Bot credentials & API keys (gitignored)
+├── .env.example             # Optional template of required environment variables
 ├── .gitignore
+├── biome.json               # Optional Biome formatting & linting config
 ├── package.json
 ├── README.md
 └── tsconfig.json
@@ -170,7 +200,9 @@ discord-bot/
 
 - **`Error: Used disallowed intents`:** Make sure **Message Content Intent** is toggled ON under **Bot → Privileged Gateway Intents** in the Developer Portal and saved (or remove `MessageContent` from `intents` in `src/index.ts` if you only use slash commands).
 - **Commands not showing up:** Confirm you ran `npm run deploy-commands`, invited the bot with the `applications.commands` scope, and reloaded Discord.
+- **Old menu buttons fail after updating to Components V2:** Run a fresh `/menu` command—older embed messages can't seamlessly convert in place.
 - **YouTube track fails to play:** Run `yt-dlp -U` to update `yt-dlp`, or test the URL directly with `yt-dlp -f "bestaudio[ext=webm][acodec=opus]" -o - "<url>"`.
+- **Progress bar stops updating:** Only the latest active menu message updates (running `/menu` transfers updates to the new message), and updates stop automatically if that message is deleted.
 - **Volume change fails or produces no sound:** Confirm `opusscript` and `ffmpeg-static` are installed (`npm install opusscript ffmpeg-static`).
 - **Spinning icon not appearing:** Check the `[ICON]` lines in your terminal on startup. Ensure `assets/icon.png` is a valid **128×128** PNG (not in `src/assets/` and not named `icon.png.png`). If `data/music-spin.gif` exceeds 256 KB, try a simpler PNG. If a broken GIF was created earlier, delete `data/music-spin.gif` and any broken `music_spin` emoji in the Developer Portal, then restart.
 - **`/gif` says key missing or fails:** Confirm `GIPHY_API_KEY` is set in `.env` and that you haven't hit GIPHY's free beta rate limit (100 req/hr).
