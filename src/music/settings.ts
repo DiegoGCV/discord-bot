@@ -7,7 +7,7 @@ const DEFAULT_VOLUME = 100;
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 1;
 const MIN_IDLE_TIMEOUT_MINUTES = 1;
 const MAX_IDLE_TIMEOUT_MINUTES = 60;
-const DEFAULT_PLAYER_TITLE = "Music Player";
+const DEFAULT_PLAYER_TITLE = "Moonlit";
 const MAX_PLAYER_TITLE_LENGTH = 60;
 const SETTINGS_FILE = resolve(process.cwd(), "data", "settings.json");
 

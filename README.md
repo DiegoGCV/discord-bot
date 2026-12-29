@@ -1,4 +1,4 @@
-# Discord Bot
+# Moonlit
 
 A lightweight Discord bot built with **TypeScript**, **Node.js**, **`discord.js`**, **`@discordjs/voice`**, **`yt-dlp`**, and the **GIPHY API**.
 

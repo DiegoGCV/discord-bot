@@ -1,8 +1,14 @@
 {
   "476263300334878720": {
     "volume": 100,
-		"idleTimeoutMinutes": 1,
-		"djRoleId": null,
-		"playerTitle": "Tamamo Crocs Player"
+    "idleTimeoutMinutes": 1,
+    "djRoleId": null,
+    "playerTitle": "Tamamo Crocs Player"
+  },
+  "1345474627660419134": {
+    "volume": 50,
+    "idleTimeoutMinutes": 1,
+    "djRoleId": null,
+    "playerTitle": "Music Player"
   }
 }

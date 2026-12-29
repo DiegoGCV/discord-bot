@@ -174,7 +174,7 @@ export function buildPlayerMenu(guildId: string) {
 	} else {
 		const statusText = snapshot.connected
 			? `Idle — leaving voice in ${timeoutLabel} if nothing else is played.`
-			: "Nothing is playing right now. Press **Play** to start!";
+			: "Nothing is playing right now. Press **Add Song** or type /play to start!";
 
 		container.addTextDisplayComponents(
 			new TextDisplayBuilder().setContent(`-# ${header}`),
